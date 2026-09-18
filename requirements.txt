@@ -1,0 +1,4 @@
+fastmcp
+paramiko
+requests
+python-dotenv

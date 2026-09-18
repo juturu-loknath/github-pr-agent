@@ -1,0 +1,32 @@
+# Personal MCP and environment configuration
+mcp.json
+.env
+.env.*
+*.env
+!.env.example
+
+# Credentials and SSH private keys
+*.pem
+*.key
+id_rsa
+id_ed25519
+*.p12
+*.pfx
+
+# Python environments and generated files
+.venv/
+venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+
+# Local runtime state
+jobs/
+logs/
+.github-pr-agent-release
+
+# IDE and operating-system files
+.idea/
+.vscode/
+.DS_Store

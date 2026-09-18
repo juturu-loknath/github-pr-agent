@@ -1,0 +1,41 @@
+{
+  "mcpServers": {
+    "github-pr-agent": {
+      "command": "docker",
+      "args": [
+        "run",
+        "--rm",
+        "-i",
+        "--mount",
+        "type=bind,src=/Users/YOUR_MAC_USERNAME/.ssh/id_ed25519,dst=/run/secrets/fyre_ssh_key,readonly",
+        "-e",
+        "GITHUB_TOKEN",
+        "-e",
+        "GITHUB_API_BASE",
+        "-e",
+        "FYRE_HOST",
+        "-e",
+        "SSH_KEY_PATH=/run/secrets/fyre_ssh_key",
+        "ghcr.io/juturu-loknath/github-pr-agent:0.1.5"
+      ],
+      "env": {
+        "GITHUB_TOKEN": "REPLACE_WITH_YOUR_GITHUB_TOKEN",
+        "GITHUB_API_BASE": "https://GITHUB_ENTERPRISE_HOST/api/v3",
+        "FYRE_HOST": "YOUR_FYRE_HOST"
+      },
+      "disabled": false,
+      "alwaysAllow": [
+        "connect_fyre",
+        "disconnect_fyre",
+        "current_fyre",
+        "health",
+        "version",
+        "list_watch_jobs",
+        "watch_status",
+        "watch_summary",
+        "tail_logs",
+        "preflight_pr"
+      ]
+    }
+  }
+}

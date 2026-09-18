@@ -1,0 +1,10 @@
+.env
+.git
+.idea
+.venv
+__pycache__
+jobs
+logs
+mcp.json
+WIKI.md
+*.pyc
