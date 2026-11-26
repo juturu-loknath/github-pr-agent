@@ -10,10 +10,10 @@ request, and post one comment when a merge conflict needs human attention.
 2. Preflight a pull request.
 3. Start a watcher and check its summary when needed.
 
-Use the published image:
+Use the next release image:
 
 ```text
-ghcr.io/juturu-loknath/github-pr-agent:0.1.5
+ghcr.io/juturu-loknath/github-pr-agent:0.1.6
 ```
 
 ## Prerequisites
@@ -54,9 +54,19 @@ and replace every placeholder. The required connection settings are:
 | `GITHUB_API_BASE` | `https://api.github.com`, or an Enterprise API URL such as `https://GITHUB_ENTERPRISE_HOST/api/v3`. |
 | `FYRE_HOST` | Your authorized Fyre VM hostname or IP address. |
 | `SSH_KEY_PATH` | `/run/secrets/fyre_ssh_key`, the read-only mounted path in the container. |
+| `FYRE_HTTPS_PROXY` | Optional HTTPS proxy URL used only by the remote watcher. |
+| `FYRE_HTTP_PROXY` | Optional HTTP proxy URL used only by the remote watcher. |
+| `FYRE_NO_PROXY` | Optional comma-separated hosts that bypass the remote proxy. |
+| `FYRE_REQUESTS_CA_BUNDLE` | Optional CA bundle path on Fyre for Python Requests. |
 
 Store personal values in an uncommitted `mcp.json`, not in
 `mcp.example.json`.
+
+All four `FYRE_*` settings are optional and have no defaults. When present,
+they are written to the remote watcher `.env` on every watcher start as
+`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, and `REQUESTS_CA_BUNDLE`. They
+configure the remote watcher only, not the MCP container. Omit any setting
+that is not needed.
 
 ## First-run verification
 
@@ -104,7 +114,7 @@ all jobs and removes the remote deployment.
 If the image does not start, confirm Docker is running and pull the exact tag:
 
 ```bash
-docker pull ghcr.io/juturu-loknath/github-pr-agent:0.1.5
+docker pull ghcr.io/juturu-loknath/github-pr-agent:0.1.6
 ```
 
 For SSH failures, confirm the mounted path points to the private key, not the

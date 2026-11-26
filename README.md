@@ -5,7 +5,7 @@ on a Fyre VM. It monitors pull requests through the configured GitHub API and
 can request a branch update, squash-merge an eligible pull request, or post one
 deduplicated comment when a merge conflict needs human attention.
 
-The published image is `ghcr.io/juturu-loknath/github-pr-agent:0.1.5`.
+The next release image is `ghcr.io/juturu-loknath/github-pr-agent:0.1.6`.
 
 ## Features
 
@@ -51,13 +51,21 @@ private-key filename.
         "-e", "GITHUB_TOKEN",
         "-e", "GITHUB_API_BASE",
         "-e", "FYRE_HOST",
+        "-e", "FYRE_HTTPS_PROXY",
+        "-e", "FYRE_HTTP_PROXY",
+        "-e", "FYRE_NO_PROXY",
+        "-e", "FYRE_REQUESTS_CA_BUNDLE",
         "-e", "SSH_KEY_PATH=/run/secrets/fyre_ssh_key",
-        "ghcr.io/juturu-loknath/github-pr-agent:0.1.5"
+        "ghcr.io/juturu-loknath/github-pr-agent:0.1.6"
       ],
       "env": {
         "GITHUB_TOKEN": "REPLACE_WITH_YOUR_GITHUB_TOKEN",
         "GITHUB_API_BASE": "https://GITHUB_ENTERPRISE_HOST/api/v3",
-        "FYRE_HOST": "YOUR_FYRE_HOST"
+        "FYRE_HOST": "YOUR_FYRE_HOST",
+        "FYRE_HTTPS_PROXY": "",
+        "FYRE_HTTP_PROXY": "",
+        "FYRE_NO_PROXY": "",
+        "FYRE_REQUESTS_CA_BUNDLE": ""
       }
     }
   }
@@ -66,6 +74,15 @@ private-key filename.
 
 For the complete ready-to-copy configuration, including the supported
 `alwaysAllow` tools, see [mcp.example.json](mcp.example.json).
+
+### Optional Fyre proxy and CA settings
+
+If the selected Fyre VM requires an outbound proxy or a custom CA bundle, set
+any of these optional MCP settings: `FYRE_HTTPS_PROXY`, `FYRE_HTTP_PROXY`,
+`FYRE_NO_PROXY`, and `FYRE_REQUESTS_CA_BUNDLE`. On every watcher start, they
+are written only to the remote watcher's `.env` as `HTTPS_PROXY`,
+`HTTP_PROXY`, `NO_PROXY`, and `REQUESTS_CA_BUNDLE`. They do not configure this
+local MCP container. Leave them unset for direct network access.
 
 ## Usage
 

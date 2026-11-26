@@ -18,6 +18,10 @@ from config import (
     AUTO_MERGE,
     AUTO_UPDATE_BRANCH,
     FYRE_HOST,
+    FYRE_HTTP_PROXY,
+    FYRE_HTTPS_PROXY,
+    FYRE_NO_PROXY,
+    FYRE_REQUESTS_CA_BUNDLE,
     GITHUB_API_BASE,
     GITHUB_TOKEN,
     MONITOR_MODE,
@@ -35,7 +39,7 @@ from ssh_manager import SSHManager
 mcp = FastMCP("GitHub PR Agent")
 _connection_lock = threading.RLock()
 _ssh_manager: SSHManager | None = None
-_VERSION = "0.1.5"
+_VERSION = "0.1.6"
 _DEPLOYMENT_VERSION_FILE = ".github-pr-agent-release"
 
 
@@ -85,26 +89,30 @@ def _parse_pull_request_url(pr_url: str) -> tuple[str, str, int]:
 
 
 def _watcher_dotenv() -> str:
-    """Return the GitHub configuration required by the remote watcher."""
+    """Return remote watcher configuration without exposing it through logs."""
     if not GITHUB_TOKEN:
         raise ValueError("GITHUB_TOKEN must be configured before starting a watcher")
     # JSON string literals are valid quoted values in a dotenv file, including
     # tokens with spaces, quotes, or shell-significant characters.
-    return "\n".join(
-        (
-            f"GITHUB_TOKEN={json.dumps(GITHUB_TOKEN)}",
-            f"GITHUB_API_BASE={json.dumps(GITHUB_API_BASE)}",
-            f"POLL_INTERVAL={json.dumps(str(POLL_INTERVAL))}",
-            f"REQUIRED_APPROVALS={json.dumps(str(REQUIRED_APPROVALS))}",
-            f"AUTO_UPDATE_BRANCH={json.dumps(str(AUTO_UPDATE_BRANCH).lower())}",
-            f"AUTO_MERGE={json.dumps(str(AUTO_MERGE).lower())}",
-            f"POST_CONFLICT_COMMENTS={json.dumps(str(POST_CONFLICT_COMMENTS).lower())}",
-            f"MONITOR_MODE={json.dumps(str(MONITOR_MODE).lower())}",
-            f"ACTION_MODE={json.dumps(ACTION_MODE)}",
-            f"MAX_RETRY_INTERVAL={json.dumps(str(MAX_RETRY_INTERVAL))}",
-            "",
-        )
+    settings = (
+        ("GITHUB_TOKEN", GITHUB_TOKEN),
+        ("GITHUB_API_BASE", GITHUB_API_BASE),
+        ("POLL_INTERVAL", str(POLL_INTERVAL)),
+        ("REQUIRED_APPROVALS", str(REQUIRED_APPROVALS)),
+        ("AUTO_UPDATE_BRANCH", str(AUTO_UPDATE_BRANCH).lower()),
+        ("AUTO_MERGE", str(AUTO_MERGE).lower()),
+        ("POST_CONFLICT_COMMENTS", str(POST_CONFLICT_COMMENTS).lower()),
+        ("MONITOR_MODE", str(MONITOR_MODE).lower()),
+        ("ACTION_MODE", ACTION_MODE),
+        ("MAX_RETRY_INTERVAL", str(MAX_RETRY_INTERVAL)),
+        ("HTTPS_PROXY", FYRE_HTTPS_PROXY),
+        ("HTTP_PROXY", FYRE_HTTP_PROXY),
+        ("NO_PROXY", FYRE_NO_PROXY),
+        ("REQUESTS_CA_BUNDLE", FYRE_REQUESTS_CA_BUNDLE),
     )
+    return "\n".join(
+        f"{name}={json.dumps(value)}" for name, value in settings if value
+    ) + "\n"
 
 
 def _ensure_remote_source(manager: SSHManager) -> bool:

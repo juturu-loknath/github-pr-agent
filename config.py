@@ -67,6 +67,12 @@ def _boolean(name: str, default: bool) -> bool:
 GITHUB_TOKEN = _value("GITHUB_TOKEN")
 # GitHub REST API URL; set this for GitHub Enterprise. Defaults to github.com.
 GITHUB_API_BASE = _value("GITHUB_API_BASE", "https://api.github.com")
+# Optional network settings forwarded only to the remote Fyre watcher. They do
+# not configure HTTP clients used by this local MCP process.
+FYRE_HTTPS_PROXY = _value("FYRE_HTTPS_PROXY")
+FYRE_HTTP_PROXY = _value("FYRE_HTTP_PROXY")
+FYRE_NO_PROXY = _value("FYRE_NO_PROXY")
+FYRE_REQUESTS_CA_BUNDLE = _value("FYRE_REQUESTS_CA_BUNDLE")
 # Number of approving reviews required before automation may update or merge a
 # PR. Teams with a different policy can override this in their MCP config.
 REQUIRED_APPROVALS = _nonnegative_integer("REQUIRED_APPROVALS", 2)

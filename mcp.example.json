@@ -15,13 +15,25 @@
         "-e",
         "FYRE_HOST",
         "-e",
+        "FYRE_HTTPS_PROXY",
+        "-e",
+        "FYRE_HTTP_PROXY",
+        "-e",
+        "FYRE_NO_PROXY",
+        "-e",
+        "FYRE_REQUESTS_CA_BUNDLE",
+        "-e",
         "SSH_KEY_PATH=/run/secrets/fyre_ssh_key",
-        "ghcr.io/juturu-loknath/github-pr-agent:0.1.5"
+        "ghcr.io/juturu-loknath/github-pr-agent:0.1.6"
       ],
       "env": {
         "GITHUB_TOKEN": "REPLACE_WITH_YOUR_GITHUB_TOKEN",
         "GITHUB_API_BASE": "https://GITHUB_ENTERPRISE_HOST/api/v3",
-        "FYRE_HOST": "YOUR_FYRE_HOST"
+        "FYRE_HOST": "YOUR_FYRE_HOST",
+        "FYRE_HTTPS_PROXY": "",
+        "FYRE_HTTP_PROXY": "",
+        "FYRE_NO_PROXY": "",
+        "FYRE_REQUESTS_CA_BUNDLE": ""
       },
       "disabled": false,
       "alwaysAllow": [
