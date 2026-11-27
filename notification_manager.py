@@ -7,8 +7,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from config import LOG_DIR, POST_CONFLICT_COMMENTS
+from config import LOG_DIR, POST_CONFLICT_COMMENTS, SLACK_USER_EMAIL, SLACK_WEBHOOK_URL
 from github_client import GitHubClient
+from slack_notifier import SlackNotifier
 
 
 COMMENT_NOTIFICATION_LOG = LOG_DIR / "comment_notifications.log"
@@ -21,10 +22,17 @@ class NotificationManager:
         self,
         log_path: Path = COMMENT_NOTIFICATION_LOG,
         github_client: GitHubClient | None = None,
+        slack_notifier: SlackNotifier | None = None,
     ) -> None:
         self.log_path = log_path
         self.github_client = github_client
+        self.slack_notifier = slack_notifier or SlackNotifier(SLACK_WEBHOOK_URL, SLACK_USER_EMAIL)
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def slack_enabled(self) -> bool:
+        """Whether optional Slack delivery is safely configured."""
+        return self.slack_notifier.configuration_status == "enabled"
 
     def notify(self, events: list[dict[str, Any]]) -> None:
         """Generate and log notification entries, posting merge-conflict guidance once."""
@@ -64,6 +72,21 @@ class NotificationManager:
         with self.log_path.open("a", encoding="utf-8") as log_file:
             json.dump(entry, log_file, sort_keys=True)
             log_file.write("\n")
+
+    def notify_slack(self, event: str, description: str, snapshot: dict[str, Any]) -> None:
+        """Attempt optional Slack delivery without allowing it to affect watching."""
+        delivery = self.slack_notifier.send(event, description, snapshot)
+        entry = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "slack_event": event,
+            "slack_delivery": delivery.reason,
+        }
+        try:
+            with self.log_path.open("a", encoding="utf-8") as log_file:
+                json.dump(entry, log_file, sort_keys=True)
+                log_file.write("\n")
+        except OSError:
+            pass
 
     @staticmethod
     def _repository_parts(repository: str) -> tuple[str | None, str | None]:

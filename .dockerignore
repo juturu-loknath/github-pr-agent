@@ -1,4 +1,8 @@
+# Private local configuration and credentials must never enter the image.
 .env
+.env.*
+*.env
+!.env.example
 .git
 .idea
 .venv
@@ -6,5 +10,12 @@ __pycache__
 jobs
 logs
 mcp.json
+*.pem
+*.key
+id_rsa
+id_ed25519
+*.p12
+*.pfx
+.github-pr-agent-release
 WIKI.md
 *.pyc

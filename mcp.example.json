@@ -15,6 +15,8 @@
         "-e",
         "FYRE_HOST",
         "-e",
+        "REQUIRED_APPROVALS",
+        "-e",
         "FYRE_HTTPS_PROXY",
         "-e",
         "FYRE_HTTP_PROXY",
@@ -23,17 +25,24 @@
         "-e",
         "FYRE_REQUESTS_CA_BUNDLE",
         "-e",
+        "SLACK_WEBHOOK_URL",
+        "-e",
+        "SLACK_USER_EMAIL",
+        "-e",
         "SSH_KEY_PATH=/run/secrets/fyre_ssh_key",
-        "ghcr.io/juturu-loknath/github-pr-agent:0.1.6"
+        "ghcr.io/juturu-loknath/github-pr-agent:0.1.7"
       ],
       "env": {
         "GITHUB_TOKEN": "REPLACE_WITH_YOUR_GITHUB_TOKEN",
         "GITHUB_API_BASE": "https://GITHUB_ENTERPRISE_HOST/api/v3",
         "FYRE_HOST": "YOUR_FYRE_HOST",
+        "REQUIRED_APPROVALS": "2",
         "FYRE_HTTPS_PROXY": "",
         "FYRE_HTTP_PROXY": "",
         "FYRE_NO_PROXY": "",
-        "FYRE_REQUESTS_CA_BUNDLE": ""
+        "FYRE_REQUESTS_CA_BUNDLE": "",
+        "SLACK_WEBHOOK_URL": "",
+        "SLACK_USER_EMAIL": ""
       },
       "disabled": false,
       "alwaysAllow": [

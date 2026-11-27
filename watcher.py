@@ -30,6 +30,13 @@ class NotificationManager(Protocol):
     def notify(self, events: list[dict[str, Any]]) -> None:
         """Deliver a batch of watcher events."""
 
+    @property
+    def slack_enabled(self) -> bool:
+        """Whether optional Slack delivery is configured."""
+
+    def notify_slack(self, event: str, description: str, snapshot: dict[str, Any]) -> None:
+        """Attempt a failure-isolated Slack notification."""
+
 
 class Watcher:
     """Poll one pull request and persist its most recent raw snapshot."""
@@ -145,6 +152,8 @@ class Watcher:
 
     def poll(self) -> list[dict[str, Any]]:
         """Fetch one snapshot, notify about changes, and save it as last state."""
+        previous_job = self.job_manager.load_job(self.job_id)
+        first_successful_poll = previous_job.last_checked_at is None
         snapshot = self.github_client.build_snapshot(self.owner, self.repo, self.pr_number)
         action = self._take_automatic_action(snapshot)
         events = (
@@ -172,6 +181,7 @@ class Watcher:
                     "action": action,
                 }
             )
+        self._notify_slack_lifecycle_events(snapshot, action, first_successful_poll)
         if MONITOR_MODE or action is not None:
             entry: dict[str, Any] = {"event": "poll_succeeded", "action": action}
             if MONITOR_MODE:
@@ -180,6 +190,72 @@ class Watcher:
                 )
             self._write_poll_log(entry)
         return events
+
+    def _notify_slack_lifecycle_events(
+        self, snapshot: dict[str, Any], action: dict[str, Any] | None, first_successful_poll: bool
+    ) -> None:
+        """Emit only approved, deduplicated lifecycle notifications."""
+        if self.notification_manager is None or not self.notification_manager.slack_enabled:
+            return
+
+        if first_successful_poll and self.job_manager.record_notification_attempt(
+            self.job_id, "monitoring_started"
+        ):
+            self._deliver_slack(
+                "👀 PR Monitoring Started",
+                "Your PR is now being monitored. The agent will automatically update the "
+                "branch and merge when all required conditions are satisfied.",
+                snapshot,
+            )
+
+        merge_gate = snapshot.get("merge_gate")
+        merge_gate = merge_gate if isinstance(merge_gate, dict) else {}
+        merge_state = merge_gate.get("mergeStateStatus")
+        conflict_active = bool(self.job_manager.get_notification_state(
+            self.job_id, "merge_conflict_active", False
+        ))
+        if merge_state == "DIRTY" and not conflict_active:
+            self.job_manager.set_notification_state(self.job_id, "merge_conflict_active", True)
+            if self.job_manager.record_notification_attempt(
+                self.job_id, f"merge_conflict:{self._conflict_episode()}"
+            ):
+                self._deliver_slack(
+                    "⚠️ Merge Conflict Detected",
+                    "A merge conflict requires your manual intervention. Please resolve the "
+                    "conflict. The agent will continue monitoring and resume automation once "
+                    "the conflict is resolved.",
+                    snapshot,
+                )
+        elif conflict_active and isinstance(merge_state, str) and merge_state not in {"DIRTY", "UNKNOWN"}:
+            self.job_manager.set_notification_state(self.job_id, "merge_conflict_active", False)
+
+        if action and action.get("type") == "squash_merged":
+            head_sha = str(action.get("head_sha") or "unknown")
+            if self.job_manager.record_notification_attempt(self.job_id, f"agent_merged:{head_sha}"):
+                self._deliver_slack(
+                    "🎉 PR Successfully Merged",
+                    "Your PR has been successfully squash-merged by the agent. Monitoring has "
+                    "automatically stopped.",
+                    snapshot,
+                )
+
+    def _conflict_episode(self) -> int:
+        """Return the current persisted conflict episode number."""
+        episode = self.job_manager.get_notification_state(self.job_id, "merge_conflict_episode", 0)
+        episode = episode if isinstance(episode, int) else 0
+        episode += 1
+        self.job_manager.set_notification_state(self.job_id, "merge_conflict_episode", episode)
+        return episode
+
+    def _deliver_slack(self, event: str, description: str, snapshot: dict[str, Any]) -> None:
+        """Keep optional notification failures outside the GitHub automation path."""
+        if self.notification_manager is None:
+            return
+        try:
+            self.notification_manager.notify_slack(event, description, snapshot)
+        except Exception:
+            # The attempt is already persisted for conservative deduplication.
+            pass
 
     @staticmethod
     def _completion_reason(

@@ -85,6 +85,36 @@ class JobManager:
         self._append_timeline(job, "watcher_started")
         return self.save_job(job)
 
+    def record_notification_attempt(self, job_id: str, event_key: str) -> bool:
+        """Persist one notification attempt before delivery, returning whether it is new."""
+        job = self.load_job(job_id)
+        notifications = job.data.setdefault("notification_attempts", {})
+        if not isinstance(notifications, dict):
+            notifications = {}
+            job.data["notification_attempts"] = notifications
+        if event_key in notifications:
+            return False
+        notifications[event_key] = self._timestamp()
+        self._append_timeline(job, "notification_attempted", notification=event_key)
+        self.save_job(job)
+        return True
+
+    def set_notification_state(self, job_id: str, name: str, value: Any) -> None:
+        """Persist non-secret notification episode state for watcher recovery."""
+        job = self.load_job(job_id)
+        state = job.data.setdefault("notification_state", {})
+        if not isinstance(state, dict):
+            state = {}
+            job.data["notification_state"] = state
+        state[name] = value
+        self.save_job(job)
+
+    def get_notification_state(self, job_id: str, name: str, default: Any = None) -> Any:
+        """Read persisted non-secret notification episode state."""
+        job = self.load_job(job_id)
+        state = job.data.get("notification_state")
+        return state.get(name, default) if isinstance(state, dict) else default
+
     def mark_stopped(self, job_id: str) -> Job:
         """Record that a job has stopped."""
         job = self.load_job(job_id)

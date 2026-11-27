@@ -1,5 +1,12 @@
 FROM python:3.12-slim
 
+ARG VERSION=0.1.7
+
+LABEL org.opencontainers.image.title="GitHub PR Agent" \
+      org.opencontainers.image.description="Automated GitHub pull request monitoring, branch updates, squash merging and optional Slack notifications through MCP." \
+      org.opencontainers.image.source="https://github.com/juturu-loknath/github-pr-agent" \
+      org.opencontainers.image.version="${VERSION}"
+
 WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

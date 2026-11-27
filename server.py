@@ -30,6 +30,8 @@ from config import (
     POST_CONFLICT_COMMENTS,
     REMOTE_AGENT_DIR,
     REQUIRED_APPROVALS,
+    SLACK_USER_EMAIL,
+    SLACK_WEBHOOK_URL,
     validate,
 )
 from github_client import GitHubClient
@@ -39,8 +41,9 @@ from ssh_manager import SSHManager
 mcp = FastMCP("GitHub PR Agent")
 _connection_lock = threading.RLock()
 _ssh_manager: SSHManager | None = None
-_VERSION = "0.1.6"
+_VERSION = "0.1.7"
 _DEPLOYMENT_VERSION_FILE = ".github-pr-agent-release"
+_REMOTE_JOB_ENV_DIRECTORY = "job-env"
 
 
 def _manager() -> SSHManager:
@@ -57,6 +60,24 @@ def _safe_job_id(job_id: str) -> str:
 
 def _remote_path(*parts: str) -> str:
     return str(PurePosixPath(REMOTE_AGENT_DIR).joinpath(*parts))
+
+
+def _remote_job_env_path(job_id: str) -> str:
+    return _remote_path(_REMOTE_JOB_ENV_DIRECTORY, f"{_safe_job_id(job_id)}.env")
+
+
+def _slack_configuration_status() -> str:
+    """Return a safe status string without exposing optional Slack values."""
+    if not SLACK_WEBHOOK_URL and not SLACK_USER_EMAIL:
+        return "disabled"
+    if not SLACK_WEBHOOK_URL or not SLACK_USER_EMAIL:
+        return "disabled_incomplete_configuration"
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+", SLACK_USER_EMAIL):
+        return "disabled_invalid_recipient_email"
+    parsed = urlparse(SLACK_WEBHOOK_URL)
+    if parsed.scheme != "https" or not parsed.netloc:
+        return "disabled_invalid_webhook_url"
+    return "enabled"
 
 
 def _remote_agent_directory() -> str:
@@ -109,6 +130,8 @@ def _watcher_dotenv() -> str:
         ("HTTP_PROXY", FYRE_HTTP_PROXY),
         ("NO_PROXY", FYRE_NO_PROXY),
         ("REQUESTS_CA_BUNDLE", FYRE_REQUESTS_CA_BUNDLE),
+        ("SLACK_WEBHOOK_URL", SLACK_WEBHOOK_URL if _slack_configuration_status() == "enabled" else None),
+        ("SLACK_USER_EMAIL", SLACK_USER_EMAIL if _slack_configuration_status() == "enabled" else None),
     )
     return "\n".join(
         f"{name}={json.dumps(value)}" for name, value in settings if value
@@ -227,7 +250,11 @@ def _start_watch(
         # refreshes only when the published release version changes.
         source_copied = _ensure_remote_source(manager)
         # Keep credentials out of remote command lines and process listings.
-        manager.write_file(_remote_path(".env"), _watcher_dotenv())
+        # Each watcher receives an isolated file so shared VMs cannot overwrite
+        # another job's GitHub, proxy, or Slack configuration.
+        manager.mkdir(_remote_path(_REMOTE_JOB_ENV_DIRECTORY))
+        job_env_path = _remote_job_env_path(resolved_job_id)
+        manager.write_file(job_env_path, _watcher_dotenv())
         manager.mkdir(_remote_path("logs"))
         setup_command = " && ".join(
             (
@@ -240,7 +267,7 @@ def _start_watch(
             raise RuntimeError(stderr.strip() or "Unable to prepare remote watcher")
         bootstrap_pid = manager.run_background(
             _remote_command(
-                _remote_path("watch.sh"), owner, repo, str(pr_number), resolved_job_id
+                _remote_path("watch.sh"), owner, repo, str(pr_number), resolved_job_id, job_env_path
             ),
             _remote_path("logs", f"{resolved_job_id}.bootstrap.log"),
         )
@@ -250,6 +277,7 @@ def _start_watch(
             "status": "starting",
             "source_copied": source_copied,
             "deployment_version": _VERSION,
+            "slack_notifications": _slack_configuration_status(),
             "preflight": preflight,
         }
 

@@ -27,10 +27,13 @@ class WatcherDotenvTests(unittest.TestCase):
         "MONITOR_MODE": False,
         "ACTION_MODE": "auto",
         "MAX_RETRY_INTERVAL": 900,
+        "SLACK_WEBHOOK_URL": None,
+        "SLACK_USER_EMAIL": None,
     }
 
     def _render(self, **network_settings: str | None) -> dict[str, str | None]:
-        with patch.multiple(server, **self._BASE_SETTINGS, **network_settings):
+        settings = {**self._BASE_SETTINGS, **network_settings}
+        with patch.multiple(server, **settings):
             return dict(dotenv_values(stream=StringIO(server._watcher_dotenv())))
 
     def test_configured_values_are_mapped_and_respected_by_requests(self) -> None:
@@ -92,6 +95,30 @@ class WatcherDotenvTests(unittest.TestCase):
 
         for name in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "REQUESTS_CA_BUNDLE"):
             self.assertNotIn(name, rendered)
+
+    def test_configured_slack_values_are_forwarded_only_to_the_watcher(self) -> None:
+        rendered = self._render(
+            FYRE_HTTPS_PROXY=None,
+            FYRE_HTTP_PROXY=None,
+            FYRE_NO_PROXY=None,
+            FYRE_REQUESTS_CA_BUNDLE=None,
+            SLACK_WEBHOOK_URL="https://hooks.example.test/workflow",
+            SLACK_USER_EMAIL="developer@example.test",
+        )
+        self.assertEqual(rendered["SLACK_WEBHOOK_URL"], "https://hooks.example.test/workflow")
+        self.assertEqual(rendered["SLACK_USER_EMAIL"], "developer@example.test")
+
+    def test_incomplete_slack_configuration_is_not_forwarded(self) -> None:
+        rendered = self._render(
+            FYRE_HTTPS_PROXY=None,
+            FYRE_HTTP_PROXY=None,
+            FYRE_NO_PROXY=None,
+            FYRE_REQUESTS_CA_BUNDLE=None,
+            SLACK_WEBHOOK_URL="https://hooks.example.test/workflow",
+            SLACK_USER_EMAIL=None,
+        )
+        self.assertNotIn("SLACK_WEBHOOK_URL", rendered)
+        self.assertNotIn("SLACK_USER_EMAIL", rendered)
 
 
 if __name__ == "__main__":

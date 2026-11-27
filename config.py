@@ -17,8 +17,10 @@ JOB_DIR = PROJECT_DIR / "jobs"
 LOG_DIR = PROJECT_DIR / "logs"
 COMMENT_LOG = LOG_DIR / "comments.log"
 
-# Load the project-local watcher configuration without overriding inherited values.
-load_dotenv(PROJECT_DIR / ".env", override=False)
+# A remote watcher can receive an isolated per-job configuration file. Local
+# MCP execution keeps the original project-local .env behavior.
+ENV_FILE = Path(os.environ.get("GITHUB_PR_AGENT_ENV_FILE", PROJECT_DIR / ".env"))
+load_dotenv(ENV_FILE, override=False)
 
 
 def _value(name: str, default: str | None = None) -> str | None:
@@ -73,6 +75,10 @@ FYRE_HTTPS_PROXY = _value("FYRE_HTTPS_PROXY")
 FYRE_HTTP_PROXY = _value("FYRE_HTTP_PROXY")
 FYRE_NO_PROXY = _value("FYRE_NO_PROXY")
 FYRE_REQUESTS_CA_BUNDLE = _value("FYRE_REQUESTS_CA_BUNDLE")
+# Optional Slack workflow delivery. These values are intentionally used only by
+# the remote watcher and are never returned from MCP tools or written to job JSON.
+SLACK_WEBHOOK_URL = _value("SLACK_WEBHOOK_URL")
+SLACK_USER_EMAIL = _value("SLACK_USER_EMAIL")
 # Number of approving reviews required before automation may update or merge a
 # PR. Teams with a different policy can override this in their MCP config.
 REQUIRED_APPROVALS = _nonnegative_integer("REQUIRED_APPROVALS", 2)

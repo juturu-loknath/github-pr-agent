@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 4 ]]; then
-  echo "Usage: $0 <owner> <repo> <pr-number> <job-id>" >&2
+if [[ $# -ne 4 && $# -ne 5 ]]; then
+  echo "Usage: $0 <owner> <repo> <pr-number> <job-id> [watcher-env-file]" >&2
   exit 2
 fi
 
@@ -10,6 +10,7 @@ OWNER=$1
 REPOSITORY=$2
 PR_NUMBER=$3
 JOB_ID=$4
+WATCHER_ENV_FILE=${5:-""}
 PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 VENV_DIR="$PROJECT_DIR/.venv"
 REQUIREMENTS_FILE="$PROJECT_DIR/requirements.txt"
@@ -24,6 +25,21 @@ if [[ ! $JOB_ID =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
   echo "job-id may contain only letters, numbers, dots, underscores, and hyphens" >&2
   exit 2
 fi
+
+if [[ -z $WATCHER_ENV_FILE ]]; then
+  WATCHER_ENV_FILE="$PROJECT_DIR/.env"
+fi
+if [[ ! -r $WATCHER_ENV_FILE ]]; then
+  echo "Watcher environment file is not readable" >&2
+  exit 2
+fi
+
+# A per-job file is the single source of configuration for a remote watcher.
+# Clear inherited values first so another developer's account environment cannot
+# override this job's GitHub, proxy, or Slack settings.
+unset GITHUB_TOKEN GITHUB_API_BASE REQUIRED_APPROVALS POLL_INTERVAL
+unset AUTO_UPDATE_BRANCH AUTO_MERGE POST_CONFLICT_COMMENTS MONITOR_MODE ACTION_MODE MAX_RETRY_INTERVAL
+unset HTTPS_PROXY HTTP_PROXY NO_PROXY REQUESTS_CA_BUNDLE SLACK_WEBHOOK_URL SLACK_USER_EMAIL
 
 mkdir -p "$JOB_DIR" "$LOG_DIR"
 
@@ -96,7 +112,7 @@ if [[ $BOOTSTRAP_LOCKED == true ]]; then
   exec 9>&-
 fi
 
-nohup "$VENV_DIR/bin/python" "$PROJECT_DIR/run_watcher.py" \
+GITHUB_PR_AGENT_ENV_FILE="$WATCHER_ENV_FILE" nohup "$VENV_DIR/bin/python" "$PROJECT_DIR/run_watcher.py" \
   --owner "$OWNER" \
   --repo "$REPOSITORY" \
   --pr-number "$PR_NUMBER" \

@@ -10,10 +10,10 @@ request, and post one comment when a merge conflict needs human attention.
 2. Preflight a pull request.
 3. Start a watcher and check its summary when needed.
 
-Use the next release image:
+Use the current release image:
 
 ```text
-ghcr.io/juturu-loknath/github-pr-agent:0.1.6
+ghcr.io/juturu-loknath/github-pr-agent:0.1.7
 ```
 
 ## Prerequisites
@@ -58,6 +58,8 @@ and replace every placeholder. The required connection settings are:
 | `FYRE_HTTP_PROXY` | Optional HTTP proxy URL used only by the remote watcher. |
 | `FYRE_NO_PROXY` | Optional comma-separated hosts that bypass the remote proxy. |
 | `FYRE_REQUESTS_CA_BUNDLE` | Optional CA bundle path on Fyre for Python Requests. |
+| `SLACK_WEBHOOK_URL` | Optional HTTPS Slack workflow webhook URL. Keep it secret. |
+| `SLACK_USER_EMAIL` | Optional Slack email address to receive this watch job's notifications. |
 
 Store personal values in an uncommitted `mcp.json`, not in
 `mcp.example.json`.
@@ -67,6 +69,14 @@ they are written to the remote watcher `.env` on every watcher start as
 `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, and `REQUESTS_CA_BUNDLE`. They
 configure the remote watcher only, not the MCP container. Omit any setting
 that is not needed.
+
+Configure both Slack values to enable the three lifecycle notifications. A
+watcher receives a mode-`0600` per-job environment file, so a later job started
+by another developer does not overwrite its GitHub, proxy, or Slack settings.
+The job file remains until the deployment is explicitly cleaned up so recovery
+can continue; it is not stored in job JSON or returned by MCP tools. This avoids
+configuration collisions, but shared operating-system accounts are not a
+complete security boundary. Treat dynamic-recipient webhook URLs as secrets.
 
 ## First-run verification
 
@@ -114,7 +124,7 @@ all jobs and removes the remote deployment.
 If the image does not start, confirm Docker is running and pull the exact tag:
 
 ```bash
-docker pull ghcr.io/juturu-loknath/github-pr-agent:0.1.6
+docker pull ghcr.io/juturu-loknath/github-pr-agent:0.1.7
 ```
 
 For SSH failures, confirm the mounted path points to the private key, not the

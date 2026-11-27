@@ -5,7 +5,7 @@ on a Fyre VM. It monitors pull requests through the configured GitHub API and
 can request a branch update, squash-merge an eligible pull request, or post one
 deduplicated comment when a merge conflict needs human attention.
 
-The next release image is `ghcr.io/juturu-loknath/github-pr-agent:0.1.6`.
+The current release image is `ghcr.io/juturu-loknath/github-pr-agent:0.1.7`.
 
 ## Features
 
@@ -51,21 +51,27 @@ private-key filename.
         "-e", "GITHUB_TOKEN",
         "-e", "GITHUB_API_BASE",
         "-e", "FYRE_HOST",
+        "-e", "REQUIRED_APPROVALS",
         "-e", "FYRE_HTTPS_PROXY",
         "-e", "FYRE_HTTP_PROXY",
         "-e", "FYRE_NO_PROXY",
         "-e", "FYRE_REQUESTS_CA_BUNDLE",
+        "-e", "SLACK_WEBHOOK_URL",
+        "-e", "SLACK_USER_EMAIL",
         "-e", "SSH_KEY_PATH=/run/secrets/fyre_ssh_key",
-        "ghcr.io/juturu-loknath/github-pr-agent:0.1.6"
+        "ghcr.io/juturu-loknath/github-pr-agent:0.1.7"
       ],
       "env": {
         "GITHUB_TOKEN": "REPLACE_WITH_YOUR_GITHUB_TOKEN",
         "GITHUB_API_BASE": "https://GITHUB_ENTERPRISE_HOST/api/v3",
         "FYRE_HOST": "YOUR_FYRE_HOST",
+        "REQUIRED_APPROVALS": "2",
         "FYRE_HTTPS_PROXY": "",
         "FYRE_HTTP_PROXY": "",
         "FYRE_NO_PROXY": "",
-        "FYRE_REQUESTS_CA_BUNDLE": ""
+        "FYRE_REQUESTS_CA_BUNDLE": "",
+        "SLACK_WEBHOOK_URL": "",
+        "SLACK_USER_EMAIL": ""
       }
     }
   }
@@ -83,6 +89,16 @@ any of these optional MCP settings: `FYRE_HTTPS_PROXY`, `FYRE_HTTP_PROXY`,
 are written only to the remote watcher's `.env` as `HTTPS_PROXY`,
 `HTTP_PROXY`, `NO_PROXY`, and `REQUESTS_CA_BUNDLE`. They do not configure this
 local MCP container. Leave them unset for direct network access.
+
+### Optional Slack notifications
+
+Set both `SLACK_WEBHOOK_URL` and `SLACK_USER_EMAIL` to enable personal Slack
+workflow notifications for monitoring start, confirmed merge conflicts, and
+agent-performed squash merges. These values are stored only in the watch job's
+mode-`0600` remote environment file and are never returned by MCP tools. A
+shared dynamic-recipient webhook should be treated as a secret: anyone who has
+it could attempt to target another recipient. Leave both settings empty to
+disable Slack notifications.
 
 ## Usage
 
