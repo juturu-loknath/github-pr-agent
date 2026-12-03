@@ -34,6 +34,11 @@ class NotificationManager:
         """Whether optional Slack delivery is safely configured."""
         return self.slack_notifier.configuration_status == "enabled"
 
+    @property
+    def slack_recipient(self) -> str | None:
+        """Return the recipient only for token-state scoping, never for logging."""
+        return self.slack_notifier.recipient
+
     def notify(self, events: list[dict[str, Any]]) -> None:
         """Generate and log notification entries, posting merge-conflict guidance once."""
         for event in events:
@@ -76,6 +81,36 @@ class NotificationManager:
     def notify_slack(self, event: str, description: str, snapshot: dict[str, Any]) -> None:
         """Attempt optional Slack delivery without allowing it to affect watching."""
         delivery = self.slack_notifier.send(event, description, snapshot)
+        entry = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "slack_event": event,
+            "slack_delivery": delivery.reason,
+        }
+        try:
+            with self.log_path.open("a", encoding="utf-8") as log_file:
+                json.dump(entry, log_file, sort_keys=True)
+                log_file.write("\n")
+        except OSError:
+            pass
+
+    def notify_slack_pat(
+        self,
+        event: str,
+        description: str,
+        github_account: str,
+        github_host: str,
+        expires_at: str,
+        time_remaining: str,
+    ) -> None:
+        """Attempt a PAT notification without writing sensitive context to logs."""
+        delivery = self.slack_notifier.send_pat(
+            event,
+            description,
+            github_account,
+            github_host,
+            expires_at,
+            time_remaining,
+        )
         entry = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "slack_event": event,

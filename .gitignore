@@ -23,7 +23,12 @@ __pycache__/
 
 # Local runtime state
 jobs/
+job-env/
 logs/
+token-notifications/
+pat-monitoring/
+.pat-monitor.lock
+.pat-monitor.starting/
 .github-pr-agent-release
 
 # IDE and operating-system files

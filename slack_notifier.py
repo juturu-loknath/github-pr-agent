@@ -25,6 +25,11 @@ class SlackNotifier:
         self._user_email = user_email
 
     @property
+    def recipient(self) -> str | None:
+        """Return the configured recipient only for in-process state scoping."""
+        return self._user_email
+
+    @property
     def configuration_status(self) -> str:
         if not self._webhook_url and not self._user_email:
             return "disabled"
@@ -43,6 +48,33 @@ class SlackNotifier:
             return SlackDelivery(False, self.configuration_status)
 
         payload = self._payload(event, description, snapshot)
+        return self._post(payload)
+
+    def send_pat(
+        self,
+        event: str,
+        description: str,
+        github_account: str,
+        github_host: str,
+        expires_at: str,
+        time_remaining: str,
+    ) -> SlackDelivery:
+        """Send a token notification without attaching unrelated PR details."""
+        if self.configuration_status != "enabled":
+            return SlackDelivery(False, self.configuration_status)
+        payload = self._payload(
+            event,
+            description,
+            {},
+            github_account=github_account,
+            github_host=github_host,
+            expires_at=expires_at,
+            time_remaining=time_remaining,
+        )
+        return self._post(payload)
+
+    def _post(self, payload: dict[str, str]) -> SlackDelivery:
+        """Make one bounded webhook request without logging its payload."""
         try:
             response = requests.post(
                 self._webhook_url,
@@ -54,7 +86,17 @@ class SlackNotifier:
             return SlackDelivery(False, type(error).__name__)
         return SlackDelivery(response.ok, f"http_{response.status_code}")
 
-    def _payload(self, event: str, description: str, snapshot: dict[str, Any]) -> dict[str, str]:
+    def _payload(
+        self,
+        event: str,
+        description: str,
+        snapshot: dict[str, Any],
+        *,
+        github_account: str = "",
+        github_host: str = "",
+        expires_at: str = "",
+        time_remaining: str = "",
+    ) -> dict[str, str]:
         pr = snapshot.get("pr") if isinstance(snapshot.get("pr"), dict) else {}
         head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
         base = pr.get("base") if isinstance(pr.get("base"), dict) else {}
@@ -69,4 +111,8 @@ class SlackNotifier:
             "target_branch": str(base.get("ref") or ""),
             "description": description,
             "pr_url": str(pr.get("html_url") or ""),
+            "github_account": str(github_account),
+            "github_host": str(github_host),
+            "expires_at": str(expires_at),
+            "time_remaining": str(time_remaining),
         }

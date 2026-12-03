@@ -6,6 +6,7 @@ import json
 import re
 import shlex
 import threading
+from datetime import datetime, timezone
 from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import urlparse
@@ -32,18 +33,21 @@ from config import (
     REQUIRED_APPROVALS,
     SLACK_USER_EMAIL,
     SLACK_WEBHOOK_URL,
+    TOKEN_EXPIRY_ALERT_HOURS,
     validate,
 )
 from github_client import GitHubClient
+from pat_monitoring import PAT_MONITOR_INTERVAL_SECONDS, PATRegistrationStore
 from ssh_manager import SSHManager
 
 
 mcp = FastMCP("GitHub PR Agent")
 _connection_lock = threading.RLock()
 _ssh_manager: SSHManager | None = None
-_VERSION = "0.1.7"
+_VERSION = "0.1.8"
 _DEPLOYMENT_VERSION_FILE = ".github-pr-agent-release"
 _REMOTE_JOB_ENV_DIRECTORY = "job-env"
+_REMOTE_PAT_MONITOR_DIRECTORY = "pat-monitoring"
 
 
 def _manager() -> SSHManager:
@@ -66,6 +70,37 @@ def _remote_job_env_path(job_id: str) -> str:
     return _remote_path(_REMOTE_JOB_ENV_DIRECTORY, f"{_safe_job_id(job_id)}.env")
 
 
+def _pat_host() -> str:
+    return urlparse(GITHUB_API_BASE).hostname or GITHUB_API_BASE
+
+
+def _pat_registration_id() -> str:
+    if not SLACK_USER_EMAIL:
+        raise ValueError("SLACK_USER_EMAIL must be configured for PAT monitoring")
+    return PATRegistrationStore.registration_id(_pat_host(), SLACK_USER_EMAIL)
+
+
+def _remote_pat_metadata_path(registration_id: str) -> str:
+    return _remote_path(_REMOTE_PAT_MONITOR_DIRECTORY, "registrations", f"{registration_id}.json")
+
+
+def _remote_pat_credentials_path(registration_id: str) -> str:
+    return _remote_path(_REMOTE_PAT_MONITOR_DIRECTORY, "credentials", f"{registration_id}.json")
+
+
+def _remote_pat_request_path() -> str:
+    return _remote_path(_REMOTE_PAT_MONITOR_DIRECTORY, "requests", f"{uuid4().hex}.json")
+
+
+def _pat_network_settings() -> dict[str, str | None]:
+    return {
+        "https_proxy": FYRE_HTTPS_PROXY,
+        "http_proxy": FYRE_HTTP_PROXY,
+        "no_proxy": FYRE_NO_PROXY,
+        "ca_bundle": FYRE_REQUESTS_CA_BUNDLE,
+    }
+
+
 def _slack_configuration_status() -> str:
     """Return a safe status string without exposing optional Slack values."""
     if not SLACK_WEBHOOK_URL and not SLACK_USER_EMAIL:
@@ -78,6 +113,135 @@ def _slack_configuration_status() -> str:
     if parsed.scheme != "https" or not parsed.netloc:
         return "disabled_invalid_webhook_url"
     return "enabled"
+
+
+def _validate_pat() -> tuple[str, str, str]:
+    """Validate the configured PAT without returning its value."""
+    if not GITHUB_TOKEN:
+        raise ValueError("GITHUB_TOKEN must be configured for PAT monitoring")
+    client = GitHubClient()
+    account = client.get_authenticated_account()
+    if not account:
+        raise RuntimeError("GitHub did not return an authenticated account")
+    expires_at = client.token_status.expires_at
+    expires_text = expires_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if expires_at else "Unknown"
+    return account, client.github_host, expires_text
+
+
+def _read_remote_json(manager: SSHManager, path: str) -> dict[str, Any] | None:
+    if not manager.exists(path):
+        return None
+    try:
+        value = json.loads(manager.read_file(path))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _remaining_pat_lifetime(expires_at: object) -> str:
+    """Render stored UTC expiry metadata without exposing credentials."""
+    if not isinstance(expires_at, str) or expires_at == "Unknown":
+        return "Unknown"
+    try:
+        parsed = datetime.strptime(expires_at, "%Y-%m-%d %H:%M UTC").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return "Unknown"
+    seconds = int((parsed - datetime.now(timezone.utc)).total_seconds())
+    if seconds <= 0:
+        return "Expired"
+    hours, remainder = divmod(seconds, 3600)
+    return f"{hours}h {remainder // 60}m"
+
+
+def _ensure_pat_service(manager: SSHManager) -> dict[str, Any]:
+    """Start one remote supervisor, returning only safe service state."""
+    script = _remote_path("pat_monitor.sh")
+    status, stdout, stderr = manager.run(
+        " && ".join((_remote_command("chmod", "+x", script), _remote_command(script)))
+    )
+    if status != 0:
+        raise RuntimeError(stderr.strip() or "PAT monitoring service could not be started")
+    try:
+        pid = int(stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        pid = None
+    return {"status": "running" if pid else "started", "pid": pid}
+
+
+def _prepare_pat_runtime(manager: SSHManager) -> None:
+    """Create the remote virtual environment before an immediate check."""
+    script = _remote_path("pat_monitor.sh")
+    status, _, stderr = manager.run(
+        " && ".join((_remote_command("chmod", "+x", script), _remote_command(script, "--prepare")))
+    )
+    if status != 0:
+        raise RuntimeError(stderr.strip() or "PAT monitoring runtime could not be prepared")
+
+
+def _register_pat(manager: SSHManager, explicit: bool) -> dict[str, Any]:
+    """Validate and persist one caller-scoped remote registration."""
+    if _slack_configuration_status() != "enabled":
+        return {"status": "skipped", "reason": "Slack notifications are not configured"}
+    registration_id = _pat_registration_id()
+    metadata_path = _remote_pat_metadata_path(registration_id)
+    existing = _read_remote_json(manager, metadata_path)
+    if existing and existing.get("enabled") is False and not explicit:
+        return {"status": "stopped", "reason": "PAT monitoring was explicitly stopped"}
+    account, github_host, expires_at = _validate_pat()
+    if existing and existing.get("account") not in {None, account}:
+        raise RuntimeError("PAT monitoring registration account conflict")
+    _prepare_pat_runtime(manager)
+    validation_path = _remote_pat_request_path()
+    validation_request = {
+        "api_base": GITHUB_API_BASE, "token": GITHUB_TOKEN, "network": _pat_network_settings(),
+    }
+    manager.write_file_atomic(validation_path, json.dumps(validation_request) + "\n")
+    try:
+        status, stdout, stderr = manager.run(
+            _remote_command(_remote_path(".venv", "bin", "python"), _remote_path("validate_pat_request.py"), "--request", validation_path)
+        )
+    finally:
+        manager.run(_remote_command("rm", "-f", validation_path))
+    if status != 0:
+        raise RuntimeError(stderr.strip() or "PAT monitoring remote validation failed")
+    try:
+        remote_validation = json.loads(stdout)
+        if remote_validation["account"] != account or remote_validation["github_host"] != github_host:
+            raise ValueError("remote account or host did not match local validation")
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+        raise RuntimeError("PAT monitoring remote validation response was invalid") from error
+    request_path = _remote_pat_request_path()
+    request = {
+        "operation": "upsert", "github_host": github_host, "account": account,
+        "api_base": GITHUB_API_BASE, "token": GITHUB_TOKEN, "recipient": SLACK_USER_EMAIL,
+        "webhook_url": SLACK_WEBHOOK_URL, "threshold_hours": TOKEN_EXPIRY_ALERT_HOURS,
+        "network": _pat_network_settings(),
+    }
+    manager.write_file_atomic(request_path, json.dumps(request) + "\n")
+    try:
+        status, stdout, stderr = manager.run(
+            _remote_command(_remote_path(".venv", "bin", "python"), _remote_path("manage_pat_registration.py"), "--request", request_path)
+        )
+    finally:
+        manager.run(_remote_command("rm", "-f", request_path))
+    if status != 0:
+        raise RuntimeError(stderr.strip() or "PAT monitoring registration could not be stored")
+    try:
+        result = json.loads(stdout)
+        operation = str(result["operation"])
+        registration_id = str(result["registration_id"])
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+        raise RuntimeError("PAT monitoring registration response was invalid") from error
+    service = _ensure_pat_service(manager)
+    return {
+        "status": operation,
+        "github_account": account,
+        "github_host": github_host,
+        "expires_at": expires_at,
+        "warning_threshold_hours": TOKEN_EXPIRY_ALERT_HOURS,
+        "poll_interval_seconds": PAT_MONITOR_INTERVAL_SECONDS,
+        "service": service,
+    }
 
 
 def _remote_agent_directory() -> str:
@@ -150,7 +314,7 @@ def _ensure_remote_source(manager: SSHManager) -> bool:
     if deployed_version == _VERSION:
         return False
     manager.copy_project(_remote_agent_directory())
-    manager.write_file(marker_path, f"{_VERSION}\n")
+    manager.write_file_atomic(marker_path, f"{_VERSION}\n")
     return True
 
 
@@ -234,21 +398,28 @@ def _start_watch(
         raise RuntimeError("Preflight failed: " + "; ".join(preflight["errors"]))
     with _connection_lock:
         manager = _manager()
+        manager.connect()
+        # Updating source does not stop existing jobs; it only makes the shared
+        # PAT monitor available for the next registration or recovery attempt.
+        source_copied = _ensure_remote_source(manager)
+        try:
+            pat_monitoring = _register_pat(manager, explicit=False)
+        except Exception as error:
+            pat_monitoring = {"status": "unavailable", "reason": type(error).__name__}
         existing = _find_running_watch(manager, owner, repo, pr_number)
         if existing is not None:
             return {
                 "job_id": existing["job_id"],
                 "status": "already_running",
-                "source_copied": False,
+                "source_copied": source_copied,
+                "pat_monitoring": pat_monitoring,
                 "preflight": preflight,
             }
-        manager.connect()
         resolved_job_id = _safe_job_id(
             job_id or f"{owner}-{repo}-{pr_number}-{uuid4().hex[:8]}".replace("/", "-")
         )
         # Preserve other jobs, logs, and the shared virtual environment. Source
         # refreshes only when the published release version changes.
-        source_copied = _ensure_remote_source(manager)
         # Keep credentials out of remote command lines and process listings.
         # Each watcher receives an isolated file so shared VMs cannot overwrite
         # another job's GitHub, proxy, or Slack configuration.
@@ -278,6 +449,7 @@ def _start_watch(
             "source_copied": source_copied,
             "deployment_version": _VERSION,
             "slack_notifications": _slack_configuration_status(),
+            "pat_monitoring": pat_monitoring,
             "preflight": preflight,
         }
 
@@ -334,6 +506,94 @@ def watch_pr_url(
     """Parse a GitHub PR URL and start its watcher on the configured Fyre VM."""
     owner, repo, pr_number = _parse_pull_request_url(pr_url)
     return _start_watch(owner, repo, pr_number, job_id, host)
+
+
+@mcp.tool
+def watch_pat() -> dict[str, Any]:
+    """Start, resume, or update independent monitoring for the configured PAT."""
+    with _connection_lock:
+        manager = _manager()
+        manager.connect()
+        _ensure_remote_source(manager)
+        try:
+            return _register_pat(manager, explicit=True)
+        except Exception as error:
+            return {"status": "unavailable", "reason": type(error).__name__}
+
+
+@mcp.tool
+def pat_status() -> dict[str, Any]:
+    """Return sanitized status for the caller's independent PAT registration."""
+    with _connection_lock:
+        manager = _manager()
+        manager.connect()
+        if _slack_configuration_status() != "enabled":
+            return {"status": "not_configured", "reason": "Slack notifications are not configured"}
+        registration_id = _pat_registration_id()
+        metadata = _read_remote_json(manager, _remote_pat_metadata_path(registration_id))
+        if metadata is None:
+            return {"status": "not_registered"}
+        service_pid_path = _remote_path("logs", "pat-monitor-supervisor.pid")
+        service_healthy = False
+        if manager.exists(service_pid_path):
+            try:
+                pid = manager.read_file(service_pid_path).strip()
+                service_healthy = bool(pid) and manager.run(_remote_command("kill", "-0", pid))[0] == 0
+            except OSError:
+                pass
+        safe_keys = (
+            "account", "github_host", "enabled", "threshold_hours", "last_status",
+            "expires_at", "last_check_at", "last_successful_validation_at", "updated_at",
+            "next_check_at", "expiration_warning_attempted", "expired_or_invalid_notification_attempted",
+        )
+        return {
+            "status": "active" if metadata.get("enabled") else "stopped",
+            **{key: metadata.get(key) for key in safe_keys},
+            "time_remaining": _remaining_pat_lifetime(metadata.get("expires_at")),
+            "poll_interval_seconds": PAT_MONITOR_INTERVAL_SECONDS,
+            "service_healthy": service_healthy,
+        }
+
+
+@mcp.tool
+def stop_pat_watch() -> dict[str, Any]:
+    """Persistently stop only the caller's PAT monitoring registration."""
+    with _connection_lock:
+        manager = _manager()
+        manager.connect()
+        registration_id = _pat_registration_id()
+        metadata_path = _remote_pat_metadata_path(registration_id)
+        metadata = _read_remote_json(manager, metadata_path)
+        if metadata is None:
+            return {"status": "not_registered"}
+        current_fingerprint = PATRegistrationStore.token_fingerprint(GITHUB_TOKEN or "", _pat_host())
+        account: str | None = None
+        if metadata.get("token_fingerprint") != current_fingerprint:
+            try:
+                account, _, _ = _validate_pat()
+            except Exception:
+                return {"status": "conflict", "reason": "configured PAT does not match registration"}
+            if metadata.get("account") != account:
+                return {"status": "conflict", "reason": "configured account does not match registration"}
+        request_path = _remote_pat_request_path()
+        _prepare_pat_runtime(manager)
+        manager.write_file_atomic(request_path, json.dumps({
+            "operation": "stop", "registration_id": registration_id, "token": GITHUB_TOKEN,
+            "github_host": _pat_host(), "account": account,
+        }) + "\n")
+        try:
+            status, stdout, stderr = manager.run(
+                _remote_command(_remote_path(".venv", "bin", "python"), _remote_path("manage_pat_registration.py"), "--request", request_path)
+            )
+        finally:
+            manager.run(_remote_command("rm", "-f", request_path))
+        if status != 0:
+            raise RuntimeError(stderr.strip() or "PAT monitoring registration could not be stopped")
+        try:
+            stopped = bool(json.loads(stdout).get("stopped"))
+        except (ValueError, json.JSONDecodeError):
+            raise RuntimeError("PAT monitoring stop response was invalid") from None
+        return {"status": "stopped" if stopped else "already_stopped"}
 
 
 def _preflight(
@@ -509,11 +769,16 @@ def stop_watch(job_id: str) -> dict[str, Any]:
 
 
 @mcp.tool
-def cleanup_agent() -> dict[str, bool]:
+def cleanup_agent() -> dict[str, bool | str]:
     """Stop all remote watchers and remove the remote deployment on Fyre."""
     with _connection_lock:
         manager = _manager()
-        _remove_remote_deployment(manager)
+        try:
+            _remove_remote_deployment(manager)
+        except RuntimeError as error:
+            if "Active PAT monitoring registrations exist" in str(error):
+                return {"cleaned": False, "reason": "stop PAT monitoring registrations before cleanup"}
+            raise
         return {"cleaned": True}
 
 
@@ -559,4 +824,6 @@ def version() -> dict[str, str]:
 
 
 if __name__ == "__main__":
-    mcp.run()
+    # Docker MCP clients communicate over standard input/output. Be explicit so
+    # future FastMCP releases cannot change the container's transport default.
+    mcp.run(transport="stdio")

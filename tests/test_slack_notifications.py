@@ -1,4 +1,4 @@
-"""Mocked tests for the three approved Slack lifecycle notifications."""
+"""Mocked tests for PR Slack lifecycle notifications and payload compatibility."""
 
 from __future__ import annotations
 
@@ -150,7 +150,7 @@ class SlackLifecycleTests(unittest.TestCase):
 
 
 class SlackNotifierTests(unittest.TestCase):
-    def test_payload_has_exactly_nine_fields(self) -> None:
+    def test_pr_payload_has_exactly_thirteen_string_fields(self) -> None:
         notifier = SlackNotifier("https://hooks.example.test/workflow", "developer@example.test")
         sent: dict[str, object] = {}
 
@@ -164,8 +164,15 @@ class SlackNotifierTests(unittest.TestCase):
         self.assertEqual(sent["json"]["recipient"], "developer@example.test")
         self.assertEqual(
             set(sent["json"]),
-            {"recipient", "event", "repository", "pr_number", "pr_title", "source_branch", "target_branch", "description", "pr_url"},
+            {
+                "recipient", "event", "repository", "pr_number", "pr_title",
+                "source_branch", "target_branch", "description", "pr_url",
+                "github_account", "github_host", "expires_at", "time_remaining",
+            },
         )
+        self.assertTrue(all(isinstance(value, str) for value in sent["json"].values()))
+        self.assertEqual(sent["json"]["github_account"], "")
+        self.assertEqual(sent["json"]["pr_url"], "https://github.example.test/example/project/pull/17")
 
     def test_incomplete_or_invalid_configuration_is_disabled(self) -> None:
         self.assertEqual(SlackNotifier(None, None).configuration_status, "disabled")

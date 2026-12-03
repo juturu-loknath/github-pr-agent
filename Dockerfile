@@ -1,6 +1,6 @@
 FROM python:3.12-slim
 
-ARG VERSION=0.1.7
+ARG VERSION=0.1.8
 
 LABEL org.opencontainers.image.title="GitHub PR Agent" \
       org.opencontainers.image.description="Automated GitHub pull request monitoring, branch updates, squash merging and optional Slack notifications through MCP." \

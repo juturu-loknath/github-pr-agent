@@ -13,7 +13,7 @@ request, and post one comment when a merge conflict needs human attention.
 Use the current release image:
 
 ```text
-ghcr.io/juturu-loknath/github-pr-agent:0.1.7
+ghcr.io/juturu-loknath/github-pr-agent:0.1.8
 ```
 
 ## Prerequisites
@@ -60,6 +60,7 @@ and replace every placeholder. The required connection settings are:
 | `FYRE_REQUESTS_CA_BUNDLE` | Optional CA bundle path on Fyre for Python Requests. |
 | `SLACK_WEBHOOK_URL` | Optional HTTPS Slack workflow webhook URL. Keep it secret. |
 | `SLACK_USER_EMAIL` | Optional Slack email address to receive this watch job's notifications. |
+| `TOKEN_EXPIRY_ALERT_HOURS` | Optional PAT warning threshold from 1 through 720 hours; defaults to 24. |
 
 Store personal values in an uncommitted `mcp.json`, not in
 `mcp.example.json`.
@@ -70,13 +71,79 @@ they are written to the remote watcher `.env` on every watcher start as
 configure the remote watcher only, not the MCP container. Omit any setting
 that is not needed.
 
-Configure both Slack values to enable the three lifecycle notifications. A
+Configure both Slack values to enable five lifecycle notifications: PR
+Monitoring Started, Merge Conflict Detected, PR Successfully Merged, GitHub PAT
+Expiring Soon, and GitHub PAT Expired or Invalid. A
 watcher receives a mode-`0600` per-job environment file, so a later job started
 by another developer does not overwrite its GitHub, proxy, or Slack settings.
 The job file remains until the deployment is explicitly cleaned up so recovery
 can continue; it is not stored in job JSON or returned by MCP tools. This avoids
 configuration collisions, but shared operating-system accounts are not a
 complete security boundary. Treat dynamic-recipient webhook URLs as secrets.
+
+### Independent PAT expiration monitoring
+
+The remote deployment runs at most one detached PAT-monitoring service. It
+manages separate registrations for developers sharing a VM, validates each PAT
+through the authenticated `/user` endpoint, and polls active registrations
+every 15 minutes—even when no PR watcher remains. `watch_pr` automatically
+makes a best-effort registration if Slack is configured; it does not delay or
+block PR monitoring when the optional service is unavailable.
+
+You may also ask the MCP client to start PAT monitoring, check PAT status, or
+stop PAT monitoring. The tools are `watch_pat`, `pat_status`, and
+`stop_pat_watch`. Stopping is persistent and suppresses PAT alerts from both
+the service and existing PR watchers; a later `watch_pr` respects the opt-out.
+Use `watch_pat` to explicitly resume it. Stopping PAT monitoring does not stop
+PR watchers or change their authentication safety behavior.
+
+The default warning window is 24 hours. Optional
+`TOKEN_EXPIRY_ALERT_HOURS` accepts a safe integer from 1 through 720 and is
+saved per registration. A warning uses the actual configured threshold and is
+attempted only once per token lifecycle. The current token is immediately
+validated when registered. A replacement token is validated before it replaces
+the previous registration; restart any old PR watchers manually because their
+per-job private environments are deliberately unchanged.
+
+The service distinguishes HTTP 401 authentication failures from 403/404/429,
+server failures, and network, proxy, or TLS failures. It uses bounded retry
+backoff and does not falsely report those temporary failures as invalid tokens.
+Missing or malformed expiration headers are unknown, not expired. A confirmed
+invalid or expired token is retained for status inspection, has its monitor
+credential removed, and is not polled repeatedly until an eligible replacement
+is registered.
+
+Registration identity is stable across token rotation using GitHub host and
+recipient, while the deduplication identity is a non-reversible fingerprint of
+host, recipient, and token. Registration metadata, credentials, locks, and
+deduplication state are separate protected files with atomic updates. This
+separation prevents accidental cross-developer overwrites, but users sharing
+one OS account are not strongly isolated from one another.
+
+The detached supervisor restarts the monitor after unexpected termination and
+persists registrations across service restart. It cannot automatically survive
+a VM reboot without a VM-level scheduler or service manager, which this agent
+does not assume. The next `watch_pr` or `watch_pat` starts it again. Ordinary
+cleanup refuses to remove a deployment with enabled PAT registrations so it cannot
+silently discard them; stop registrations first before deliberately removing a
+deployment.
+
+### Slack workflow payload
+
+Every v0.1.8 webhook payload contains these 13 string fields:
+
+```text
+recipient, event, repository, pr_number, pr_title, source_branch,
+target_branch, description, pr_url, github_account, github_host,
+expires_at, time_remaining
+```
+
+For PAT events, PR fields are empty and the four GitHub token fields are
+populated. For PR events, existing PR data is preserved and the PAT fields are
+empty. Configure the existing workflow's PAT branch to match events containing
+`GitHub PAT`; its fallback branch continues to handle PR events. Webhook
+delivery is best-effort: acceptance by the workflow endpoint does not prove
+final direct-message delivery.
 
 ## First-run verification
 
@@ -115,16 +182,17 @@ Approvals do not by themselves make a pull request mergeable. `ACTION_MODE`
 supports `auto`, `update_only`, and `dry_run`; use `dry_run` when validating a
 configuration without changing GitHub.
 
-The remote deployment retains its `jobs/`, `logs/`, `.env`, and `.venv`
-directories during normal watcher starts. `cleanup_agent` intentionally stops
-all jobs and removes the remote deployment.
+The remote deployment retains its `jobs/`, `logs/`, `.env`, `.venv`, PAT
+registration, and token notification directories during normal watcher starts.
+`cleanup_agent` intentionally refuses to remove a deployment while enabled PAT
+registrations exist, avoiding accidental loss of active monitoring state.
 
 ## Troubleshooting
 
 If the image does not start, confirm Docker is running and pull the exact tag:
 
 ```bash
-docker pull ghcr.io/juturu-loknath/github-pr-agent:0.1.7
+docker pull ghcr.io/juturu-loknath/github-pr-agent:0.1.8
 ```
 
 For SSH failures, confirm the mounted path points to the private key, not the

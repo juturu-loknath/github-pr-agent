@@ -40,13 +40,13 @@ class WatcherDotenvTests(unittest.TestCase):
         rendered = self._render(
             FYRE_HTTPS_PROXY="https://proxy.example.test:8443",
             FYRE_HTTP_PROXY="http://proxy.example.test:8080",
-            FYRE_NO_PROXY="localhost,127.0.0.1",
+            FYRE_NO_PROXY="local.test",
             FYRE_REQUESTS_CA_BUNDLE="/path/to/ca-bundle.pem",
         )
 
         self.assertEqual(rendered["HTTPS_PROXY"], "https://proxy.example.test:8443")
         self.assertEqual(rendered["HTTP_PROXY"], "http://proxy.example.test:8080")
-        self.assertEqual(rendered["NO_PROXY"], "localhost,127.0.0.1")
+        self.assertEqual(rendered["NO_PROXY"], "local.test")
         self.assertEqual(rendered["REQUESTS_CA_BUNDLE"], "/path/to/ca-bundle.pem")
 
         with patch.dict(os.environ, rendered, clear=True):
@@ -55,7 +55,7 @@ class WatcherDotenvTests(unittest.TestCase):
                 "https://service.example.test", {}, None, None, None
             )
             bypass_settings = session.merge_environment_settings(
-                "https://localhost", {}, None, None, None
+                "https://local.test", {}, None, None, None
             )
         self.assertEqual(settings["proxies"]["https"], rendered["HTTPS_PROXY"])
         self.assertEqual(settings["verify"], rendered["REQUESTS_CA_BUNDLE"])

@@ -38,6 +38,16 @@ def _integer(name: str, default: int) -> int:
         return default
 
 
+def _bounded_integer(name: str, default: int, minimum: int, maximum: int) -> int:
+    """Read a bounded integer, falling back to the documented default."""
+    value = _value(name)
+    try:
+        parsed = int(value) if value is not None else default
+    except ValueError:
+        return default
+    return parsed if minimum <= parsed <= maximum else default
+
+
 def _nonnegative_integer(name: str, default: int) -> int:
     """Read a non-negative integer, preserving an explicit zero value."""
     value = _value(name)
@@ -99,6 +109,9 @@ MONITOR_MODE = _boolean("MONITOR_MODE", False)
 ACTION_MODE = _choice("ACTION_MODE", {"dry_run", "update_only", "auto"}, "auto")
 # Cap exponential retry delay after temporary polling failures.
 MAX_RETRY_INTERVAL = _integer("MAX_RETRY_INTERVAL", 900)
+# Optional PAT warning threshold. Keep the standard MCP configuration simple;
+# registrations persist the effective value when PAT monitoring is enabled.
+TOKEN_EXPIRY_ALERT_HOURS = _bounded_integer("TOKEN_EXPIRY_ALERT_HOURS", 24, 1, 720)
 
 # Username for SSH access to the remote Fyre VM. Fyre deployments use root
 # unless a caller explicitly supplies a different account.

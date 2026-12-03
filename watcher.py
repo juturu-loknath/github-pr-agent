@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
@@ -17,8 +17,10 @@ from config import (
     POLL_INTERVAL,
     REQUIRED_APPROVALS,
 )
-from github_client import GitHubClient
+from github_client import GitHubAuthenticationError, GitHubClient, GitHubTokenStatus
 from job_manager import JobManager
+from pat_monitoring import PATRegistrationStore
+from token_notification_store import TokenNotificationStore
 
 
 MERGE_READY_STATES = frozenset({"CLEAN", "HAS_HOOKS"})
@@ -37,6 +39,21 @@ class NotificationManager(Protocol):
     def notify_slack(self, event: str, description: str, snapshot: dict[str, Any]) -> None:
         """Attempt a failure-isolated Slack notification."""
 
+    @property
+    def slack_recipient(self) -> str | None:
+        """Return the recipient only for in-process token state scoping."""
+
+    def notify_slack_pat(
+        self,
+        event: str,
+        description: str,
+        github_account: str,
+        github_host: str,
+        expires_at: str,
+        time_remaining: str,
+    ) -> None:
+        """Attempt a failure-isolated PAT notification."""
+
 
 class Watcher:
     """Poll one pull request and persist its most recent raw snapshot."""
@@ -50,7 +67,9 @@ class Watcher:
         notification_manager: NotificationManager | None = None,
         github_client: GitHubClient | None = None,
         job_manager: JobManager | None = None,
+        token_notification_store: TokenNotificationStore | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         poll_log_path: Path | None = None,
     ) -> None:
         self.owner = owner
@@ -60,7 +79,9 @@ class Watcher:
         self.notification_manager = notification_manager
         self.github_client = github_client or GitHubClient()
         self.job_manager = job_manager or JobManager()
+        self.token_notification_store = token_notification_store or TokenNotificationStore()
         self.sleep = sleep
+        self.now = now
         self.poll_log_path = poll_log_path or (
             self.job_manager.job_dir.parent / "logs" / f"{self.job_id}.poll.log"
         )
@@ -154,7 +175,12 @@ class Watcher:
         """Fetch one snapshot, notify about changes, and save it as last state."""
         previous_job = self.job_manager.load_job(self.job_id)
         first_successful_poll = previous_job.last_checked_at is None
-        snapshot = self.github_client.build_snapshot(self.owner, self.repo, self.pr_number)
+        try:
+            snapshot = self.github_client.build_snapshot(self.owner, self.repo, self.pr_number)
+            self._notify_pat_expiration()
+        except GitHubAuthenticationError as error:
+            self._notify_pat_invalid(error.token_status)
+            raise
         action = self._take_automatic_action(snapshot)
         events = (
             []
@@ -238,6 +264,160 @@ class Watcher:
                     "automatically stopped.",
                     snapshot,
                 )
+
+    def _pat_state_scope(self, status: GitHubTokenStatus) -> tuple[str, str, int] | None:
+        """Return a secret-free fingerprint scope only when Slack is configured."""
+        if self.notification_manager is None or not self.notification_manager.slack_enabled:
+            return None
+        token = getattr(self.github_client, "token", "")
+        recipient = self.notification_manager.slack_recipient
+        if not isinstance(token, str) or not token or not recipient:
+            return None
+        registration_id = PATRegistrationStore.registration_id(status.github_host, recipient)
+        registration, _ = PATRegistrationStore().load(registration_id)
+        if registration is not None and registration.get("enabled") is False:
+            return None
+        threshold = 24
+        if registration is not None:
+            try:
+                configured_threshold = int(registration.get("threshold_hours", threshold))
+                if 1 <= configured_threshold <= 720:
+                    threshold = configured_threshold
+            except (TypeError, ValueError):
+                pass
+        return (
+            self.token_notification_store.fingerprint(token, status.github_host, recipient),
+            status.github_host,
+            threshold,
+        )
+
+    @staticmethod
+    def _expires_at_text(expires_at: datetime | None) -> str:
+        if expires_at is None:
+            return "Unknown"
+        return expires_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+    @staticmethod
+    def _remaining_text(remaining: timedelta) -> str:
+        seconds = max(0, int(remaining.total_seconds()))
+        hours, remainder = divmod(seconds, 3600)
+        minutes = remainder // 60
+        return f"{hours}h {minutes}m"
+
+    def _notify_pat_expiration(self) -> None:
+        """Warn once when an observed token expiration is within 24 hours."""
+        status = getattr(self.github_client, "token_status", None)
+        if not isinstance(status, GitHubTokenStatus) or status.expires_at is None:
+            return
+        scope = self._pat_state_scope(status)
+        if scope is None:
+            return
+        fingerprint, github_host, threshold = scope
+        now = self.now().astimezone(timezone.utc)
+        remaining = status.expires_at - now
+        expires_at = self._expires_at_text(status.expires_at)
+        if remaining.total_seconds() <= 0:
+            self._notify_pat_invalid(status, confirmed_expired=True)
+            return
+        if remaining > timedelta(hours=threshold):
+            try:
+                self.token_notification_store.update_context(fingerprint, github_host, expires_at=expires_at)
+            except OSError:
+                pass
+            return
+        account = status.account
+        if not account:
+            try:
+                account = self.github_client.get_authenticated_account()
+            except GitHubAuthenticationError:
+                raise
+            except Exception:
+                account = None
+        try:
+            claimed, context = self.token_notification_store.claim_notification(
+                fingerprint,
+                "pat_expiring_soon",
+                github_host,
+                github_account=account,
+                expires_at=expires_at,
+            )
+        except OSError:
+            return
+        if claimed:
+            self._deliver_pat_slack(
+                "⏳ GitHub PAT Expiring Soon",
+                f"Your personal access token will expire within {threshold} hours. Please generate a new "
+                "PAT and update your MCP configuration. Restart any affected PR watchers to use "
+                "the new token.",
+                context.github_account,
+                context.github_host,
+                context.expires_at,
+                self._remaining_text(remaining),
+            )
+
+    def _notify_pat_invalid(
+        self, status: GitHubTokenStatus, confirmed_expired: bool = False
+    ) -> None:
+        """Notify once for an expired header or a confirmed HTTP 401 failure."""
+        scope = self._pat_state_scope(status)
+        if scope is None:
+            return
+        fingerprint, github_host, _ = scope
+        expires_at = self._expires_at_text(status.expires_at)
+        is_expired = confirmed_expired or (
+            status.expires_at is not None
+            and status.expires_at <= self.now().astimezone(timezone.utc)
+        )
+        try:
+            claimed, context = self.token_notification_store.claim_notification(
+                fingerprint,
+                "pat_expired_or_invalid",
+                github_host,
+                github_account=status.account,
+                expires_at=expires_at,
+            )
+        except OSError:
+            return
+        if claimed:
+            description = (
+                "Your configured personal access token has expired. Please generate a new PAT, "
+                "update your MCP configuration and restart affected PR watchers."
+                if is_expired
+                else "Your configured personal access token is no longer valid. Please generate a "
+                "new PAT, update your MCP configuration and restart affected PR watchers."
+            )
+            self._deliver_pat_slack(
+                "🚨 GitHub PAT Expired or Invalid",
+                description,
+                context.github_account,
+                context.github_host,
+                context.expires_at,
+                "Expired" if is_expired else "Unknown",
+            )
+
+    def _deliver_pat_slack(
+        self,
+        event: str,
+        description: str,
+        github_account: str,
+        github_host: str,
+        expires_at: str,
+        time_remaining: str,
+    ) -> None:
+        """Keep PAT Slack failures outside both polling and authentication handling."""
+        if self.notification_manager is None:
+            return
+        try:
+            self.notification_manager.notify_slack_pat(
+                event,
+                description,
+                github_account,
+                github_host,
+                expires_at,
+                time_remaining,
+            )
+        except Exception:
+            pass
 
     def _conflict_episode(self) -> int:
         """Return the current persisted conflict episode number."""

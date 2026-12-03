@@ -5,7 +5,7 @@ on a Fyre VM. It monitors pull requests through the configured GitHub API and
 can request a branch update, squash-merge an eligible pull request, or post one
 deduplicated comment when a merge conflict needs human attention.
 
-The current release image is `ghcr.io/juturu-loknath/github-pr-agent:0.1.7`.
+The next release image is `ghcr.io/juturu-loknath/github-pr-agent:0.1.8`.
 
 ## Features
 
@@ -14,6 +14,8 @@ The current release image is `ghcr.io/juturu-loknath/github-pr-agent:0.1.7`.
 - Supports GitHub.com and GitHub Enterprise through `GITHUB_API_BASE`.
 - Keeps each developer's GitHub token and SSH private key outside the image.
 - Provides preflight checks and watcher-status tools.
+- Optionally runs one shared remote PAT-monitoring service, with independent
+  registrations for developers sharing a VM.
 
 ## Prerequisites
 
@@ -59,7 +61,7 @@ private-key filename.
         "-e", "SLACK_WEBHOOK_URL",
         "-e", "SLACK_USER_EMAIL",
         "-e", "SSH_KEY_PATH=/run/secrets/fyre_ssh_key",
-        "ghcr.io/juturu-loknath/github-pr-agent:0.1.7"
+        "ghcr.io/juturu-loknath/github-pr-agent:0.1.8"
       ],
       "env": {
         "GITHUB_TOKEN": "REPLACE_WITH_YOUR_GITHUB_TOKEN",
@@ -93,12 +95,55 @@ local MCP container. Leave them unset for direct network access.
 ### Optional Slack notifications
 
 Set both `SLACK_WEBHOOK_URL` and `SLACK_USER_EMAIL` to enable personal Slack
-workflow notifications for monitoring start, confirmed merge conflicts, and
-agent-performed squash merges. These values are stored only in the watch job's
-mode-`0600` remote environment file and are never returned by MCP tools. A
-shared dynamic-recipient webhook should be treated as a secret: anyone who has
-it could attempt to target another recipient. Leave both settings empty to
-disable Slack notifications.
+workflow notifications. The supported events are:
+
+- 👀 PR Monitoring Started
+- ⚠️ Merge Conflict Detected
+- 🎉 PR Successfully Merged
+- ⏳ GitHub PAT Expiring Soon
+- 🚨 GitHub PAT Expired or Invalid
+
+GitHub PAT monitoring uses GitHub's optional authenticated-response expiration
+header. Starting a PR watcher automatically makes a best-effort registration
+when Slack is configured; it never blocks the normal PR workflow. You can also
+ask the MCP client to “monitor my GitHub PAT,” “show my PAT monitoring status,”
+or “stop monitoring my PAT.” The `watch_pat`, `pat_status`, and
+`stop_pat_watch` tools respectively start or update, inspect, and persistently
+stop only the caller's registration.
+
+One detached remote service polls enabled registrations every 15 minutes, so
+monitoring continues with zero PR watchers and after the MCP client closes.
+It performs an immediate authenticated validation when a registration is made,
+uses bounded backoff for transport and rate-limit failures, and resumes saved
+registrations after service restart. It cannot guarantee VM-reboot recovery
+without VM-level service management; the next `watch_pr` or `watch_pat` safely
+starts it again. Existing watcher credentials are never altered by PAT
+rotation—restart affected watchers yourself after updating private MCP
+configuration.
+
+The default warning threshold is 24 hours. Set optional
+`TOKEN_EXPIRY_ALERT_HOURS` (an integer from 1 through 720) for a different
+threshold; it is stored per registration and intentionally omitted from the
+standard MCP example. Missing or malformed expiration headers do not imply
+expiration. Permission errors, rate limits, server failures, proxy failures,
+and TLS failures do not generate invalid-token notifications.
+
+Registrations are stable per authenticated GitHub host and recipient while
+token-level notification state is keyed by a non-reversible token fingerprint.
+Protected, locked, atomic files retain credentials separately from state;
+stopping a registration removes its dedicated credentials and suppresses PAT
+notifications from existing PR watchers. This prevents accidental clashes, not
+a complete security boundary between users who share the same OS account.
+
+The Slack webhook payload now always contains 13 string fields. PR events use
+their existing PR fields and leave PAT-only fields empty. PAT events populate
+`github_account`, `github_host`, `expires_at`, and `time_remaining`, while
+leaving PR-only fields empty. Configure the Workflow Builder PAT branch to
+match events containing `GitHub PAT`; the fallback branch continues to format
+PR events. A successful webhook response means the workflow accepted the
+request, not that end-user delivery can be independently proven. Leave both
+Slack settings empty to disable all Slack delivery without affecting PR
+monitoring.
 
 ## Usage
 

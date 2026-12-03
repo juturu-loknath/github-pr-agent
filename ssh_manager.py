@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import posixpath
 import shlex
+from uuid import uuid4
 from pathlib import Path
 
 import paramiko
@@ -91,7 +92,20 @@ class SSHManager:
 
     @staticmethod
     def _is_excluded(relative_path: Path) -> bool:
-        excluded = {".env", ".git", ".venv", ".logs", "logs", "jobs", "__pycache__"}
+        excluded = {
+            ".env",
+            ".git",
+            ".venv",
+            ".logs",
+            "logs",
+            "jobs",
+            "job-env",
+            "token-notifications",
+            "pat-monitoring",
+            ".pat-monitor.lock",
+            ".pat-monitor.starting",
+            "__pycache__",
+        }
         return any(part in excluded for part in relative_path.parts)
 
     def run(self, command: str, timeout: float | None = None) -> tuple[int, str, str]:
@@ -127,6 +141,24 @@ class SSHManager:
         with sftp.open(remote_path, "w") as remote_file:
             remote_file.write(content)
         sftp.chmod(remote_path, mode)
+
+    def write_file_atomic(self, remote_path: str, content: str, mode: int = 0o600) -> None:
+        """Atomically replace a small protected remote configuration file."""
+        self.mkdir(posixpath.dirname(remote_path))
+        temporary_path = f"{remote_path}.{uuid4().hex}.tmp"
+        sftp = self._sftp_or_connect()
+        try:
+            with sftp.open(temporary_path, "w") as remote_file:
+                remote_file.write(content)
+            sftp.chmod(temporary_path, mode)
+            sftp.rename(temporary_path, remote_path)
+            sftp.chmod(remote_path, mode)
+        except Exception:
+            try:
+                sftp.remove(temporary_path)
+            except OSError:
+                pass
+            raise
 
     def exists(self, remote_path: str) -> bool:
         """Return whether a remote path exists."""
