@@ -18,6 +18,9 @@ class DeploymentSafetyTests(unittest.TestCase):
             Path("token-notifications/example.json"),
             Path(".pat-monitor.lock"),
             Path(".pat-monitor.starting/lock"),
+            Path(".github-pr-agent-source-manifest.json"),
+            Path(".github-pr-agent-deploying.json"),
+            Path(".github-pr-agent-deploy.lock"),
             Path("job-env/example.env"),
         ):
             self.assertTrue(SSHManager._is_excluded(path), path)

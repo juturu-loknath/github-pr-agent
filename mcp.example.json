@@ -30,7 +30,7 @@
         "SLACK_USER_EMAIL",
         "-e",
         "SSH_KEY_PATH=/run/secrets/fyre_ssh_key",
-        "ghcr.io/juturu-loknath/github-pr-agent:0.1.8"
+        "ghcr.io/juturu-loknath/github-pr-agent:0.1.9"
       ],
       "env": {
         "GITHUB_TOKEN": "REPLACE_WITH_YOUR_GITHUB_TOKEN",

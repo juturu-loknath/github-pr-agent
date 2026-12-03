@@ -22,5 +22,8 @@ id_ed25519
 *.p12
 *.pfx
 .github-pr-agent-release
+.github-pr-agent-source-manifest.json
+.github-pr-agent-deploying.json
+.github-pr-agent-deploy.lock
 WIKI.md
 *.pyc

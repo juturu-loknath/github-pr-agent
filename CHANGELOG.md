@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.1.9] - Unreleased
+
+### Fixed
+
+- Restore v0.1.7-equivalent PR watcher startup by removing automatic PAT
+  monitoring initialization from `watch_pr` and `watch_pr_url`.
+- Keep PAT monitoring exclusively behind the explicit `watch_pat` tool, so its
+  validation, service startup, and failure modes cannot delay PR monitoring.
+- Avoid repeated dependency installation for an unchanged PAT-monitor runtime
+  and bound its dependency-download retry behavior.
+- Verify remote source with an in-progress marker, source manifest, managed-file
+  hashes, and a short deployment lock before finalizing its release marker.
+  Interrupted or mixed deployments are repaired while preserving runtime state.
+
+### Compatibility
+
+- Explicit `watch_pat` remains synchronous and fully validates a PAT. Existing
+  PR monitoring behavior and configuration remain unchanged.
+- Coordinate upgrades for clients sharing a remote deployment directory;
+  v0.1.7 does not understand v0.1.9 deployment locks or manifests.
+
 ## [0.1.8] - 2026-12-03
 
 ### Added

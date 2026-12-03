@@ -61,6 +61,28 @@ class PATRegistrationStore:
     def token_fingerprint(token: str, github_host: str) -> str:
         return hashlib.sha256(f"{github_host.lower()}\0{token}".encode("utf-8")).hexdigest()
 
+    @staticmethod
+    def configuration_fingerprint(
+        *,
+        github_host: str,
+        api_base: str,
+        token: str,
+        recipient: str,
+        webhook_url: str,
+        threshold_hours: int,
+        network: dict[str, str | None],
+    ) -> str:
+        """Return a non-reversible identity for a complete monitor configuration."""
+        material = json.dumps(
+            {
+                "github_host": github_host.lower(), "api_base": api_base,
+                "token": token, "recipient": recipient.lower(), "webhook_url": webhook_url,
+                "threshold_hours": threshold_hours, "network": network,
+            },
+            sort_keys=True, separators=(",", ":"),
+        )
+        return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
     def _metadata_path(self, registration_id: str) -> Path:
         return self.registrations / f"{registration_id}.json"
 
@@ -117,6 +139,10 @@ class PATRegistrationStore:
         """Create, resume, or safely update one validated developer registration."""
         registration_id = self.registration_id(github_host, recipient)
         token_fingerprint = self.token_fingerprint(token, github_host)
+        configuration_fingerprint = self.configuration_fingerprint(
+            github_host=github_host, api_base=api_base, token=token, recipient=recipient,
+            webhook_url=webhook_url, threshold_hours=threshold_hours, network=network,
+        )
         descriptor = self._locked(registration_id)
         try:
             previous, _ = self.load(registration_id)
@@ -137,6 +163,7 @@ class PATRegistrationStore:
                 "api_base": api_base,
                 "enabled": True,
                 "token_fingerprint": token_fingerprint,
+                "configuration_fingerprint": configuration_fingerprint,
                 "threshold_hours": threshold_hours,
                 "created_at": previous.get("created_at", _timestamp()) if previous else _timestamp(),
                 "updated_at": _timestamp(),

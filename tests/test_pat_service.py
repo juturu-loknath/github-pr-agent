@@ -14,10 +14,8 @@ import requests
 
 import pat_monitoring
 from github_client import GitHubAuthenticationError, GitHubTokenStatus
-from job_manager import JobManager
 from pat_monitoring import PATRegistrationStore, PATMonitorService
 from token_notification_store import TokenNotificationStore
-from watcher import Watcher
 
 
 NOW = datetime.now(timezone.utc)
@@ -82,6 +80,12 @@ class PATRegistrationStoreTests(unittest.TestCase):
         self.assertEqual(credentials["token"], "replacement-token")
         self.assertEqual(os.stat(self.store.registrations / f"{registration_id}.json").st_mode & 0o777, 0o600)
         self.assertEqual(os.stat(self.store.credentials / f"{registration_id}.json").st_mode & 0o777, 0o600)
+
+    def test_repeated_identical_registration_is_idempotent(self) -> None:
+        registration_id, _ = self._upsert()
+        repeated_id, operation = self._upsert()
+        self.assertEqual(repeated_id, registration_id)
+        self.assertEqual(operation, "already_active")
 
     def test_concurrent_independent_developers_remain_isolated(self) -> None:
         recipients = [f"developer-{index}@example.com" for index in range(15)]
@@ -186,6 +190,22 @@ class PATMonitorServiceTests(unittest.TestCase):
         self.assertEqual(second["last_status"], "valid")
         self.assertEqual(_Notifier.sent, ["⏳ GitHub PAT Expiring Soon"])
 
+    def test_expiration_warning_respects_the_configured_boundary(self) -> None:
+        within = _Client(self._status(6))
+        with patch.object(pat_monitoring, "GitHubClient", return_value=within), patch.object(pat_monitoring, "SlackNotifier", _Notifier):
+            self.service.check_registration(self.registration_id)
+        self.assertEqual(_Notifier.sent, ["⏳ GitHub PAT Expiring Soon"])
+
+        self.store.update_check(
+            self.registration_id,
+            next_check_at=(NOW - timedelta(seconds=1)).isoformat(),
+        )
+        _Notifier.sent = []
+        beyond = _Client(self._status(7))
+        with patch.object(pat_monitoring, "GitHubClient", return_value=beyond), patch.object(pat_monitoring, "SlackNotifier", _Notifier):
+            self.service.check_registration(self.registration_id)
+        self.assertEqual(_Notifier.sent, [])
+
     def test_terminal_401_notifies_once_and_removes_dedicated_secret(self) -> None:
         status = self._status(None)
         error = GitHubAuthenticationError("invalid", status)
@@ -219,48 +239,3 @@ class PATMonitorServiceTests(unittest.TestCase):
         metadata, _ = self.store.load(self.registration_id)
         self.assertEqual(metadata["last_status"], "valid")
         self.assertIsNotNone(metadata["last_successful_validation_at"])
-
-    def test_service_and_pr_watcher_share_one_warning_attempt(self) -> None:
-        client = _Client(self._status(5))
-        with patch.object(pat_monitoring, "GitHubClient", return_value=client), patch.object(pat_monitoring, "SlackNotifier", _Notifier):
-            self.service.check_registration(self.registration_id)
-
-        class NotificationManager:
-            slack_enabled = True
-            slack_recipient = "developer@example.com"
-
-            def __init__(self) -> None:
-                self.pat_events: list[str] = []
-
-            def notify_slack_pat(self, event: str, *args: object) -> None:
-                del args
-                self.pat_events.append(event)
-
-            def notify(self, *args: object) -> None:
-                del args
-
-        class WatchClient(_Client):
-            def build_snapshot(self, owner: str, repo: str, pr_number: int) -> dict[str, object]:
-                del owner, repo, pr_number
-                return {
-                    "pr": {"number": 1, "state": "OPEN", "head": {"sha": "head"}, "base": {"repo": {"full_name": "example-org/example-repo"}}},
-                    "merge_gate": {"mergeStateStatus": "BLOCKED", "headRefOid": "head"},
-                    "reviews": {"reviews": []}, "check_runs": {"total_count": 0, "check_runs": []},
-                    "combined_status": {"state": "success"}, "branch_status": {},
-                }
-
-            def update_pull_request_branch(self, *args: object) -> dict[str, object]:
-                raise AssertionError("authentication/merge actions must not run in this test")
-
-            def squash_merge_pull_request(self, *args: object) -> dict[str, object]:
-                raise AssertionError("authentication/merge actions must not run in this test")
-
-        manager = NotificationManager()
-        watcher = Watcher(
-            "example-org", "example-repo", 1, "job-dedup", notification_manager=manager,
-            github_client=WatchClient(self._status(5)), job_manager=JobManager(self.root / "jobs"),
-            token_notification_store=self.service.notification_store, now=lambda: datetime.now(timezone.utc),
-        )
-        watcher.poll()
-        self.assertEqual(_Notifier.sent, ["⏳ GitHub PAT Expiring Soon"])
-        self.assertEqual(manager.pat_events, [])

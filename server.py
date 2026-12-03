@@ -6,6 +6,7 @@ import json
 import re
 import shlex
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
 from typing import Any
@@ -41,11 +42,15 @@ from pat_monitoring import PAT_MONITOR_INTERVAL_SECONDS, PATRegistrationStore
 from ssh_manager import SSHManager
 
 
-mcp = FastMCP("GitHub PR Agent")
+_VERSION = "0.1.9"
+mcp = FastMCP("GitHub PR Agent", version=_VERSION)
 _connection_lock = threading.RLock()
 _ssh_manager: SSHManager | None = None
-_VERSION = "0.1.8"
 _DEPLOYMENT_VERSION_FILE = ".github-pr-agent-release"
+_DEPLOYMENT_MANIFEST_FILE = ".github-pr-agent-source-manifest.json"
+_DEPLOYMENT_IN_PROGRESS_FILE = ".github-pr-agent-deploying.json"
+_DEPLOYMENT_LOCK_FILE = ".github-pr-agent-deploy.lock"
+_DEPLOYMENT_LOCK_STALE_SECONDS = 300
 _REMOTE_JOB_ENV_DIRECTORY = "job-env"
 _REMOTE_PAT_MONITOR_DIRECTORY = "pat-monitoring"
 
@@ -115,11 +120,11 @@ def _slack_configuration_status() -> str:
     return "enabled"
 
 
-def _validate_pat() -> tuple[str, str, str]:
+def _validate_pat(timeout: int = 10) -> tuple[str, str, str]:
     """Validate the configured PAT without returning its value."""
     if not GITHUB_TOKEN:
         raise ValueError("GITHUB_TOKEN must be configured for PAT monitoring")
-    client = GitHubClient()
+    client = GitHubClient(timeout=timeout)
     account = client.get_authenticated_account()
     if not account:
         raise RuntimeError("GitHub did not return an authenticated account")
@@ -157,7 +162,7 @@ def _ensure_pat_service(manager: SSHManager) -> dict[str, Any]:
     """Start one remote supervisor, returning only safe service state."""
     script = _remote_path("pat_monitor.sh")
     status, stdout, stderr = manager.run(
-        " && ".join((_remote_command("chmod", "+x", script), _remote_command(script)))
+        " && ".join((_remote_command("chmod", "+x", script), _remote_command(script))), timeout=20
     )
     if status != 0:
         raise RuntimeError(stderr.strip() or "PAT monitoring service could not be started")
@@ -172,7 +177,7 @@ def _prepare_pat_runtime(manager: SSHManager) -> None:
     """Create the remote virtual environment before an immediate check."""
     script = _remote_path("pat_monitor.sh")
     status, _, stderr = manager.run(
-        " && ".join((_remote_command("chmod", "+x", script), _remote_command(script, "--prepare")))
+        " && ".join((_remote_command("chmod", "+x", script), _remote_command(script, "--prepare"))), timeout=30
     )
     if status != 0:
         raise RuntimeError(stderr.strip() or "PAT monitoring runtime could not be prepared")
@@ -187,9 +192,22 @@ def _register_pat(manager: SSHManager, explicit: bool) -> dict[str, Any]:
     existing = _read_remote_json(manager, metadata_path)
     if existing and existing.get("enabled") is False and not explicit:
         return {"status": "stopped", "reason": "PAT monitoring was explicitly stopped"}
-    account, github_host, expires_at = _validate_pat()
-    if existing and existing.get("account") not in {None, account}:
-        raise RuntimeError("PAT monitoring registration account conflict")
+    configuration_fingerprint = PATRegistrationStore.configuration_fingerprint(
+        github_host=_pat_host(), api_base=GITHUB_API_BASE, token=GITHUB_TOKEN,
+        recipient=SLACK_USER_EMAIL or "", webhook_url=SLACK_WEBHOOK_URL or "",
+        threshold_hours=TOKEN_EXPIRY_ALERT_HOURS, network=_pat_network_settings(),
+    )
+    if existing and existing.get("enabled") and existing.get("configuration_fingerprint") == configuration_fingerprint:
+        service = _ensure_pat_service(manager)
+        return {
+            "status": "already_active",
+            "github_account": existing.get("account"),
+            "github_host": existing.get("github_host"),
+            "expires_at": existing.get("expires_at", "Unknown"),
+            "warning_threshold_hours": existing.get("threshold_hours", TOKEN_EXPIRY_ALERT_HOURS),
+            "poll_interval_seconds": PAT_MONITOR_INTERVAL_SECONDS,
+            "service": service,
+        }
     _prepare_pat_runtime(manager)
     validation_path = _remote_pat_request_path()
     validation_request = {
@@ -198,7 +216,7 @@ def _register_pat(manager: SSHManager, explicit: bool) -> dict[str, Any]:
     manager.write_file_atomic(validation_path, json.dumps(validation_request) + "\n")
     try:
         status, stdout, stderr = manager.run(
-            _remote_command(_remote_path(".venv", "bin", "python"), _remote_path("validate_pat_request.py"), "--request", validation_path)
+            _remote_command(_remote_path(".venv", "bin", "python"), _remote_path("validate_pat_request.py"), "--request", validation_path), timeout=15
         )
     finally:
         manager.run(_remote_command("rm", "-f", validation_path))
@@ -206,10 +224,13 @@ def _register_pat(manager: SSHManager, explicit: bool) -> dict[str, Any]:
         raise RuntimeError(stderr.strip() or "PAT monitoring remote validation failed")
     try:
         remote_validation = json.loads(stdout)
-        if remote_validation["account"] != account or remote_validation["github_host"] != github_host:
-            raise ValueError("remote account or host did not match local validation")
+        account = str(remote_validation["account"])
+        github_host = str(remote_validation["github_host"])
+        expires_at = str(remote_validation["expires_at"])
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
         raise RuntimeError("PAT monitoring remote validation response was invalid") from error
+    if existing and existing.get("account") not in {None, account}:
+        raise RuntimeError("PAT monitoring registration account conflict")
     request_path = _remote_pat_request_path()
     request = {
         "operation": "upsert", "github_host": github_host, "account": account,
@@ -220,7 +241,7 @@ def _register_pat(manager: SSHManager, explicit: bool) -> dict[str, Any]:
     manager.write_file_atomic(request_path, json.dumps(request) + "\n")
     try:
         status, stdout, stderr = manager.run(
-            _remote_command(_remote_path(".venv", "bin", "python"), _remote_path("manage_pat_registration.py"), "--request", request_path)
+            _remote_command(_remote_path(".venv", "bin", "python"), _remote_path("manage_pat_registration.py"), "--request", request_path), timeout=15
         )
     finally:
         manager.run(_remote_command("rm", "-f", request_path))
@@ -302,19 +323,123 @@ def _watcher_dotenv() -> str:
     ) + "\n"
 
 
-def _ensure_remote_source(manager: SSHManager) -> bool:
-    """Copy source only when the Fyre deployment is not this release version."""
+def _deployment_manifest() -> dict[str, object]:
+    """Return the public source fingerprint expected on the remote deployment."""
+    return SSHManager.project_manifest()
+
+
+def _remote_source_matches(manager: SSHManager, manifest: dict[str, object]) -> bool:
+    """Verify both deployment metadata and each managed remote source file."""
     marker_path = _remote_path(_DEPLOYMENT_VERSION_FILE)
-    deployed_version: str | None = None
-    if manager.exists(marker_path):
-        try:
-            deployed_version = manager.read_file(marker_path).strip()
-        except OSError:
-            deployed_version = None
-    if deployed_version == _VERSION:
+    manifest_path = _remote_path(_DEPLOYMENT_MANIFEST_FILE)
+    if manager.exists(_remote_path(_DEPLOYMENT_IN_PROGRESS_FILE)) or not manager.exists(marker_path):
         return False
-    manager.copy_project(_remote_agent_directory())
-    manager.write_file_atomic(marker_path, f"{_VERSION}\n")
+    try:
+        if manager.read_file(marker_path).strip() != _VERSION:
+            return False
+    except OSError:
+        return False
+    if _read_remote_json(manager, manifest_path) != manifest:
+        return False
+    files = manifest.get("files")
+    if not isinstance(files, list):
+        return False
+    try:
+        for entry in files:
+            if not isinstance(entry, dict):
+                return False
+            path, digest = entry.get("path"), entry.get("sha256")
+            if not isinstance(path, str) or not isinstance(digest, str):
+                return False
+            if manager.file_sha256(_remote_path(path)) != digest:
+                return False
+    except OSError:
+        return False
+    return True
+
+
+def _deployment_lock_is_stale(manager: SSHManager, lock_path: str) -> bool:
+    """Allow recovery after a crashed MCP process leaves a deployment lock."""
+    lock = _read_remote_json(manager, lock_path)
+    if lock is None:
+        return False
+    created_at = lock.get("created_at")
+    if not isinstance(created_at, str):
+        return True
+    try:
+        created = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    return (datetime.now(timezone.utc) - created).total_seconds() > _DEPLOYMENT_LOCK_STALE_SECONDS
+
+
+def _acquire_deployment_lock(manager: SSHManager, manifest: dict[str, object]) -> bool:
+    """Acquire a short remote lock, or report that another caller finished first."""
+    lock_path = _remote_path(_DEPLOYMENT_LOCK_FILE)
+    content = json.dumps({"version": _VERSION, "digest": manifest["digest"], "created_at": datetime.now(timezone.utc).isoformat()}) + "\n"
+    for _ in range(20):
+        if manager.write_file_exclusive(lock_path, content):
+            return True
+        if _remote_source_matches(manager, manifest):
+            return False
+        if _deployment_lock_is_stale(manager, lock_path):
+            manager.remove_file(lock_path)
+            continue
+        time.sleep(0.1)
+    raise RuntimeError("Another deployment is still in progress; retry the request shortly")
+
+
+def _ensure_remote_source(manager: SSHManager) -> bool:
+    """Install verified source without letting a marker certify an incomplete copy."""
+    manifest = _deployment_manifest()
+    if _remote_source_matches(manager, manifest):
+        return False
+    if not _acquire_deployment_lock(manager, manifest):
+        return False
+    in_progress_path = _remote_path(_DEPLOYMENT_IN_PROGRESS_FILE)
+    try:
+        if _remote_source_matches(manager, manifest):
+            return False
+        previous_manifest = _read_remote_json(manager, _remote_path(_DEPLOYMENT_MANIFEST_FILE))
+        manager.write_file_atomic(
+            in_progress_path,
+            json.dumps({"version": _VERSION, "digest": manifest["digest"]}) + "\n",
+        )
+        manager.copy_project(_remote_agent_directory())
+        previous_files = previous_manifest.get("files", []) if previous_manifest else []
+        current_paths = {
+            entry["path"] for entry in manifest["files"]
+            if isinstance(entry, dict) and isinstance(entry.get("path"), str)
+        }
+        for entry in previous_files:
+            if isinstance(entry, dict) and isinstance(entry.get("path"), str) and entry["path"] not in current_paths:
+                manager.remove_file(_remote_path(entry["path"]))
+        manager.write_file_atomic(_remote_path(_DEPLOYMENT_MANIFEST_FILE), json.dumps(manifest, sort_keys=True) + "\n")
+        if not _remote_source_matches_after_copy(manager, manifest):
+            raise RuntimeError("Remote source verification failed after copy")
+        manager.write_file_atomic(_remote_path(_DEPLOYMENT_VERSION_FILE), f"{_VERSION}\n")
+        manager.remove_file(in_progress_path)
+        return True
+    finally:
+        manager.remove_file(_remote_path(_DEPLOYMENT_LOCK_FILE))
+
+
+def _remote_source_matches_after_copy(manager: SSHManager, manifest: dict[str, object]) -> bool:
+    """Verify source while the in-progress marker intentionally remains present."""
+    files = manifest.get("files")
+    if not isinstance(files, list):
+        return False
+    try:
+        for entry in files:
+            if not isinstance(entry, dict):
+                return False
+            path, digest = entry.get("path"), entry.get("sha256")
+            if not isinstance(path, str) or not isinstance(digest, str):
+                return False
+            if manager.file_sha256(_remote_path(path)) != digest:
+                return False
+    except OSError:
+        return False
     return True
 
 
@@ -398,28 +523,21 @@ def _start_watch(
         raise RuntimeError("Preflight failed: " + "; ".join(preflight["errors"]))
     with _connection_lock:
         manager = _manager()
-        manager.connect()
-        # Updating source does not stop existing jobs; it only makes the shared
-        # PAT monitor available for the next registration or recovery attempt.
-        source_copied = _ensure_remote_source(manager)
-        try:
-            pat_monitoring = _register_pat(manager, explicit=False)
-        except Exception as error:
-            pat_monitoring = {"status": "unavailable", "reason": type(error).__name__}
         existing = _find_running_watch(manager, owner, repo, pr_number)
         if existing is not None:
             return {
                 "job_id": existing["job_id"],
                 "status": "already_running",
-                "source_copied": source_copied,
-                "pat_monitoring": pat_monitoring,
+                "source_copied": False,
                 "preflight": preflight,
             }
+        manager.connect()
         resolved_job_id = _safe_job_id(
             job_id or f"{owner}-{repo}-{pr_number}-{uuid4().hex[:8]}".replace("/", "-")
         )
         # Preserve other jobs, logs, and the shared virtual environment. Source
         # refreshes only when the published release version changes.
+        source_copied = _ensure_remote_source(manager)
         # Keep credentials out of remote command lines and process listings.
         # Each watcher receives an isolated file so shared VMs cannot overwrite
         # another job's GitHub, proxy, or Slack configuration.
@@ -449,7 +567,6 @@ def _start_watch(
             "source_copied": source_copied,
             "deployment_version": _VERSION,
             "slack_notifications": _slack_configuration_status(),
-            "pat_monitoring": pat_monitoring,
             "preflight": preflight,
         }
 

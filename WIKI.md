@@ -13,7 +13,7 @@ request, and post one comment when a merge conflict needs human attention.
 Use the current release image:
 
 ```text
-ghcr.io/juturu-loknath/github-pr-agent:0.1.8
+ghcr.io/juturu-loknath/github-pr-agent:0.1.9
 ```
 
 ## Prerequisites
@@ -86,15 +86,14 @@ complete security boundary. Treat dynamic-recipient webhook URLs as secrets.
 The remote deployment runs at most one detached PAT-monitoring service. It
 manages separate registrations for developers sharing a VM, validates each PAT
 through the authenticated `/user` endpoint, and polls active registrations
-every 15 minutes—even when no PR watcher remains. `watch_pr` automatically
-makes a best-effort registration if Slack is configured; it does not delay or
-block PR monitoring when the optional service is unavailable.
+every 15 minutes—even when no PR watcher remains. It is separate from PR
+monitoring: `watch_pr` neither initializes nor controls PAT monitoring, and
+PAT monitoring cannot delay PR watcher startup.
 
 You may also ask the MCP client to start PAT monitoring, check PAT status, or
 stop PAT monitoring. The tools are `watch_pat`, `pat_status`, and
-`stop_pat_watch`. Stopping is persistent and suppresses PAT alerts from both
-the service and existing PR watchers; a later `watch_pr` respects the opt-out.
-Use `watch_pat` to explicitly resume it. Stopping PAT monitoring does not stop
+`stop_pat_watch`. Stopping is persistent and suppresses PAT alerts from the
+service. Use `watch_pat` to explicitly resume it. Stopping PAT monitoring does not stop
 PR watchers or change their authentication safety behavior.
 
 The default warning window is 24 hours. Optional
@@ -123,14 +122,14 @@ one OS account are not strongly isolated from one another.
 The detached supervisor restarts the monitor after unexpected termination and
 persists registrations across service restart. It cannot automatically survive
 a VM reboot without a VM-level scheduler or service manager, which this agent
-does not assume. The next `watch_pr` or `watch_pat` starts it again. Ordinary
+does not assume. A later `watch_pat` starts it again. Ordinary
 cleanup refuses to remove a deployment with enabled PAT registrations so it cannot
 silently discard them; stop registrations first before deliberately removing a
 deployment.
 
 ### Slack workflow payload
 
-Every v0.1.8 webhook payload contains these 13 string fields:
+Every v0.1.9 webhook payload contains these 13 string fields:
 
 ```text
 recipient, event, repository, pr_number, pr_title, source_branch,
@@ -187,12 +186,38 @@ registration, and token notification directories during normal watcher starts.
 `cleanup_agent` intentionally refuses to remove a deployment while enabled PAT
 registrations exist, avoiding accidental loss of active monitoring state.
 
+### Deployment consistency and version changes
+
+v0.1.9 treats the release marker as incomplete evidence. It records a temporary
+in-progress marker, copies managed source files, verifies a source manifest and
+file hashes, and only then atomically finalizes the release marker. The next
+start repairs an interrupted or mixed-version copy. A short remote deployment
+lock coordinates concurrent refreshes without stopping running watchers, and
+normal upgrades preserve jobs, mode-`0600` per-job configuration, logs, virtual
+environments, PAT registrations, and notification state.
+
+If an MCP process is terminated while holding the deployment lock, the lock is
+reclaimed after five minutes. A concurrent request before then reports that a
+deployment is still in progress and should be retried; it never treats the
+release marker alone as proof that source is valid.
+
+The first v0.1.9 start copies source from older releases to establish the
+manifest. Do not downgrade a deployment to an older image without a deliberate
+clean redeploy: older releases do not understand the manifest safeguard and
+cannot detect an interrupted source copy.
+
+Do not allow v0.1.7 and v0.1.9 MCP clients to manage one remote deployment
+directory concurrently. v0.1.7 cannot recognize the v0.1.9 lock or manifest,
+so it can replace source for subsequent watcher starts. Coordinate a shared
+upgrade or use separate deployment directories. Existing watcher processes do
+not reload their Python source while running.
+
 ## Troubleshooting
 
 If the image does not start, confirm Docker is running and pull the exact tag:
 
 ```bash
-docker pull ghcr.io/juturu-loknath/github-pr-agent:0.1.8
+docker pull ghcr.io/juturu-loknath/github-pr-agent:0.1.9
 ```
 
 For SSH failures, confirm the mounted path points to the private key, not the

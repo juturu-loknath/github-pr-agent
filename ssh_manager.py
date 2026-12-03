@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import posixpath
 import shlex
+import socket
 from uuid import uuid4
 from pathlib import Path
 
@@ -76,6 +78,22 @@ class SSHManager:
             self._sftp = self._client_or_connect().open_sftp()
         return self._sftp
 
+    @classmethod
+    def project_manifest(cls, project_dir: Path | None = None) -> dict[str, object]:
+        """Return a deterministic digest for files managed by a deployment."""
+        root = project_dir or Path(__file__).resolve().parent
+        files: list[dict[str, str]] = []
+        for local_path in sorted(root.rglob("*")):
+            relative_path = local_path.relative_to(root)
+            if cls._is_excluded(relative_path) or not local_path.is_file():
+                continue
+            files.append({
+                "path": relative_path.as_posix(),
+                "sha256": hashlib.sha256(local_path.read_bytes()).hexdigest(),
+            })
+        encoded = "\n".join(f"{item['sha256']}  {item['path']}" for item in files).encode("utf-8")
+        return {"digest": hashlib.sha256(encoded).hexdigest(), "files": files}
+
     def copy_project(self, remote_dir: str = REMOTE_AGENT_DIR) -> None:
         """Copy project source to the VM while excluding local runtime artifacts."""
         project_dir = Path(__file__).resolve().parent
@@ -104,6 +122,10 @@ class SSHManager:
             "pat-monitoring",
             ".pat-monitor.lock",
             ".pat-monitor.starting",
+            ".github-pr-agent-release",
+            ".github-pr-agent-source-manifest.json",
+            ".github-pr-agent-deploying.json",
+            ".github-pr-agent-deploy.lock",
             "__pycache__",
         }
         return any(part in excluded for part in relative_path.parts)
@@ -111,7 +133,13 @@ class SSHManager:
     def run(self, command: str, timeout: float | None = None) -> tuple[int, str, str]:
         """Run a command and return its exit status, stdout, and stderr."""
         _, stdout, stderr = self._client_or_connect().exec_command(command, timeout=timeout)
-        exit_status = stdout.channel.recv_exit_status()
+        if timeout is not None:
+            stdout.channel.settimeout(timeout)
+        try:
+            exit_status = stdout.channel.recv_exit_status()
+        except socket.timeout as error:
+            stdout.channel.close()
+            raise TimeoutError("Remote command timed out") from error
         return exit_status, stdout.read().decode(), stderr.read().decode()
 
     def run_background(self, command: str, log_path: str | None = None) -> int:
@@ -159,6 +187,32 @@ class SSHManager:
             except OSError:
                 pass
             raise
+
+    def write_file_exclusive(self, remote_path: str, content: str, mode: int = 0o600) -> bool:
+        """Create a small remote file only if it does not already exist."""
+        self.mkdir(posixpath.dirname(remote_path))
+        try:
+            with self._sftp_or_connect().open(remote_path, "x") as remote_file:
+                remote_file.write(content)
+            self._sftp_or_connect().chmod(remote_path, mode)
+        except OSError:
+            return False
+        return True
+
+    def remove_file(self, remote_path: str) -> None:
+        """Remove one remote control file when present."""
+        try:
+            self._sftp_or_connect().remove(remote_path)
+        except OSError:
+            pass
+
+    def file_sha256(self, remote_path: str) -> str:
+        """Return a SHA-256 digest for a deployed source file."""
+        digest = hashlib.sha256()
+        with self._sftp_or_connect().open(remote_path, "rb") as remote_file:
+            while chunk := remote_file.read(64 * 1024):
+                digest.update(chunk)
+        return digest.hexdigest()
 
     def exists(self, remote_path: str) -> bool:
         """Return whether a remote path exists."""

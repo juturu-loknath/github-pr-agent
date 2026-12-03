@@ -5,7 +5,7 @@ on a Fyre VM. It monitors pull requests through the configured GitHub API and
 can request a branch update, squash-merge an eligible pull request, or post one
 deduplicated comment when a merge conflict needs human attention.
 
-The next release image is `ghcr.io/juturu-loknath/github-pr-agent:0.1.8`.
+The next release image is `ghcr.io/juturu-loknath/github-pr-agent:0.1.9`.
 
 ## Features
 
@@ -61,7 +61,7 @@ private-key filename.
         "-e", "SLACK_WEBHOOK_URL",
         "-e", "SLACK_USER_EMAIL",
         "-e", "SSH_KEY_PATH=/run/secrets/fyre_ssh_key",
-        "ghcr.io/juturu-loknath/github-pr-agent:0.1.8"
+        "ghcr.io/juturu-loknath/github-pr-agent:0.1.9"
       ],
       "env": {
         "GITHUB_TOKEN": "REPLACE_WITH_YOUR_GITHUB_TOKEN",
@@ -104,9 +104,9 @@ workflow notifications. The supported events are:
 - 🚨 GitHub PAT Expired or Invalid
 
 GitHub PAT monitoring uses GitHub's optional authenticated-response expiration
-header. Starting a PR watcher automatically makes a best-effort registration
-when Slack is configured; it never blocks the normal PR workflow. You can also
-ask the MCP client to “monitor my GitHub PAT,” “show my PAT monitoring status,”
+header. It is independent of PR monitoring: starting a PR watcher never
+initializes, validates, starts, stops, or otherwise controls PAT monitoring.
+Ask the MCP client to “monitor my GitHub PAT,” “show my PAT monitoring status,”
 or “stop monitoring my PAT.” The `watch_pat`, `pat_status`, and
 `stop_pat_watch` tools respectively start or update, inspect, and persistently
 stop only the caller's registration.
@@ -116,10 +116,32 @@ monitoring continues with zero PR watchers and after the MCP client closes.
 It performs an immediate authenticated validation when a registration is made,
 uses bounded backoff for transport and rate-limit failures, and resumes saved
 registrations after service restart. It cannot guarantee VM-reboot recovery
-without VM-level service management; the next `watch_pr` or `watch_pat` safely
-starts it again. Existing watcher credentials are never altered by PAT
+without VM-level service management; a later `watch_pat` safely starts it
+again. Existing watcher credentials are never altered by PAT
 rotation—restart affected watchers yourself after updating private MCP
 configuration.
+
+### Deployment consistency
+
+Before a remote source refresh is considered complete, v0.1.9 writes an
+in-progress marker, copies the managed source, verifies a manifest and every
+managed file hash, then atomically finalizes the release marker. A later start
+detects and repairs an interrupted or mixed deployment. The deployment lock is
+short-lived and does not stop active watcher processes; normal refreshes retain
+jobs, per-job credentials, logs, virtual environments, PAT registrations, and
+notification state. A lock left by an abruptly terminated deployment is
+reclaimed after five minutes; until then, a concurrent refresh asks the caller
+to retry. Once verified, a refresh is skipped.
+
+The manifest safeguard is introduced in v0.1.9. When upgrading from an earlier
+release, source is copied once to establish it. Do not downgrade a remote
+deployment to an older image without a deliberate clean redeploy: older images
+do not verify the manifest and cannot detect an interrupted mixed-version copy.
+Likewise, do not use v0.1.7 and v0.1.9 MCP clients to manage the same remote
+deployment directory concurrently. A v0.1.7 client cannot recognize the v0.1.9
+lock or manifest and can replace source for future watcher starts. Coordinate
+the upgrade or configure separate remote deployment directories. Existing
+running watcher processes are not rewritten in memory.
 
 The default warning threshold is 24 hours. Set optional
 `TOKEN_EXPIRY_ALERT_HOURS` (an integer from 1 through 720) for a different
@@ -132,8 +154,9 @@ Registrations are stable per authenticated GitHub host and recipient while
 token-level notification state is keyed by a non-reversible token fingerprint.
 Protected, locked, atomic files retain credentials separately from state;
 stopping a registration removes its dedicated credentials and suppresses PAT
-notifications from existing PR watchers. This prevents accidental clashes, not
-a complete security boundary between users who share the same OS account.
+notifications from the independent PAT-monitoring service. This prevents
+accidental clashes, not a complete security boundary between users who share
+the same OS account.
 
 The Slack webhook payload now always contains 13 string fields. PR events use
 their existing PR fields and leave PAT-only fields empty. PAT events populate

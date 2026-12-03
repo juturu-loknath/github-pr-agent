@@ -20,7 +20,7 @@ def main() -> int:
         if not isinstance(payload, dict):
             raise ValueError("validation request must be an object")
         client = GitHubClient(
-            base_url=str(payload["api_base"]), token=str(payload["token"]),
+            timeout=10, base_url=str(payload["api_base"]), token=str(payload["token"]),
             network=payload.get("network") if isinstance(payload.get("network"), dict) else {},
         )
         account = client.get_authenticated_account()

@@ -12,7 +12,10 @@ mkdir -p "$LOG_DIR"
 if [[ ! -x $VENV_DIR/bin/python ]]; then
   python3 -m venv "$VENV_DIR"
 fi
-"$VENV_DIR/bin/python" -m pip install --disable-pip-version-check -r "$PROJECT_DIR/requirements.txt" >/dev/null
+if [[ ! -f $VENV_DIR/.requirements.txt ]] || ! cmp -s "$PROJECT_DIR/requirements.txt" "$VENV_DIR/.requirements.txt"; then
+  "$VENV_DIR/bin/python" -m pip install --disable-pip-version-check --timeout 10 --retries 1 -r "$PROJECT_DIR/requirements.txt" >/dev/null
+  cp "$PROJECT_DIR/requirements.txt" "$VENV_DIR/.requirements.txt"
+fi
 if [[ ${1:-} == "--prepare" ]]; then
   exit 0
 fi
